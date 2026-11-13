@@ -160,6 +160,18 @@ func (a *Arg) String() string {
 	return fmt.Sprintf("0x%x", a.Value)
 }
 
+// wordName returns the name of a non-aggregate argument, or its value in
+// hexadecimal when it has none.
+func (a *Arg) wordName() string {
+	if a.Name != "" {
+		return a.Name
+	}
+	if a.IsOffsetTooLarge {
+		return "_"
+	}
+	return fmt.Sprintf("0x%x", a.Value)
+}
+
 const zeroToNine = "0123456789"
 
 const (
@@ -294,6 +306,19 @@ func (a *Args) merge(r *Args) Args {
 		}
 	}
 	return out
+}
+
+// elided returns true if a or one of its nested aggregates is elided.
+func (a *Args) elided() bool {
+	if a.Elided {
+		return true
+	}
+	for i := range a.Values {
+		if a.Values[i].Fields.elided() {
+			return true
+		}
+	}
+	return false
 }
 
 // walk traverses all non-aggregate arguments in the Args struct, calling the

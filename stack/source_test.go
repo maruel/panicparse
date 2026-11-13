@@ -144,7 +144,7 @@ func TestAugment(t *testing.T) {
 							Values: []Arg{{IsAggregate: true, Fields: Args{
 								Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 1}, {Value: 1}},
 							}}},
-							Processed: []string{"<unknown>{0x2fffffff, 0x1, 0x1}"},
+							Processed: []string{"[]func(0x2fffffff len=1 cap=1)"},
 						},
 						"/root/main.go",
 						6),
@@ -342,10 +342,55 @@ func TestAugment(t *testing.T) {
 				Calls: []Call{
 					newCallSrc(
 						"main.S.f",
-						Args{Values: []Arg{{IsAggregate: true, Fields: Args{}}}},
+						Args{
+							Values:    []Arg{{IsAggregate: true, Fields: Args{}}},
+							Processed: []string{"S{}"},
+						},
 						"/root/main.go",
 						8),
 					newCallSrc("main.main", Args{}, "/root/main.go", 4),
+				},
+			},
+		},
+		{
+			"non-pointer method with zero-size and pointer-word arguments",
+			`func main() {
+				var c chan struct{}
+				var m map[string]int
+				var fn func()
+				V{7}.f(struct{}{}, E{}, [0]int{}, c, m, fn, 42, struct{}{})
+			}
+			type V struct{ i int }
+			type E struct{}
+			func (v V) f(a struct{}, e E, z [0]int, c chan struct{}, m map[string]int, fn func(), n int, b struct{}) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.V.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+								{IsAggregate: true},
+								{IsAggregate: true},
+								{IsAggregate: true},
+								{},
+								{},
+								{},
+								{Value: 42},
+								{IsAggregate: true},
+							},
+							Processed: []string{
+								"V{0x7}", "struct{}{}", "E{}", "[0]int{}", "chan struct{}(0x0)", "map[string]int(0x0)", "func(0x0)", "42",
+								"struct{}{}",
+							},
+						},
+						"/root/main.go",
+						11),
+					newCallSrc("main.main", Args{}, "/root/main.go", 6),
 				},
 			},
 		},
@@ -707,6 +752,7 @@ func TestAugment(t *testing.T) {
 									}}},
 								}}},
 							}}},
+							Processed: []string{"a{...}"},
 						},
 						"/root/main.go",
 						6),
@@ -755,7 +801,7 @@ func TestAugment(t *testing.T) {
 									},
 								}},
 							},
-							Processed: []string{"a{}", "13", "[]int(0x2fffffff len=2 cap=_)"},
+							Processed: []string{"a{...}", "13", "[]int(0x2fffffff len=2 cap=_)"},
 						},
 						"/root/main.go",
 						6),
@@ -804,7 +850,7 @@ func TestAugment(t *testing.T) {
 									},
 								}},
 							},
-							Processed: []string{"a{}", "_", "[]int(_ len=_ cap=_)"},
+							Processed: []string{"a{...}", "_", "[]int(_ len=_ cap=_)"},
 						},
 						"/root/main.go",
 						6),
@@ -964,7 +1010,7 @@ func TestAugment(t *testing.T) {
 									}}},
 								}},
 							},
-							Processed: []string{"true"},
+							Processed: []string{"true", "[1]<unknown>{...}"},
 						},
 						"/root/main.go",
 						6),
@@ -1013,7 +1059,7 @@ func TestAugment(t *testing.T) {
 								{IsAggregate: true}, {IsAggregate: true},
 								{IsAggregate: true},
 							},
-							Processed: []string{"false", "<unknown>{0x1}"},
+							Processed: []string{"false", "<unknown>{0x1}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}"},
 							Elided:    true,
 						},
 						"/root/main.go",
@@ -1262,7 +1308,7 @@ func TestAugment(t *testing.T) {
 									}},
 								},
 							}}},
-							Processed: []string{"testArgsType8b{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa}"},
+							Processed: []string{"testArgsType8b{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
 						},
 						"/root/main.go",
 						6),
@@ -1548,7 +1594,8 @@ func TestLineToByteOffsets(t *testing.T) {
 const pointer uint64 = 0x2fffffff
 const pointerStr = "0x2fffffff"
 
-// TestAugmentCall covers signed stack words and unused high bits of narrow values.
+// TestAugmentCall covers signed stack words, unused high bits of narrow values
+// and traces that a current toolchain does not generate.
 func TestAugmentCall(t *testing.T) {
 	t.Parallel()
 	wantInt := "1311768467015204864"
@@ -1556,39 +1603,69 @@ func TestAugmentCall(t *testing.T) {
 		wantInt = "-2147483648"
 	}
 	data := []struct {
-		typ  string
-		word uint64
-		want string
+		sig  string
+		args []Arg
+		want []string
 	}{
-		{"int", 0x1234567880000000, wantInt},
-		{"int8", 0xffffffffffff007f, "127"},
-		{"int8", 0xffffffffffff0080, "-128"},
-		{"int8", 0xffffffffffffffff, "-1"},
-		{"int16", 0xffffffff00007fff, "32767"},
-		{"int16", 0xffffffff00008000, "-32768"},
-		{"int32", 0x123456787fffffff, "2147483647"},
-		{"int32", 0x1234567880000000, "-2147483648"},
-		{"int64", 0x7fffffffffffffff, "9223372036854775807"},
-		{"int64", 0x8000000000000000, "-9223372036854775808"},
-		{"int64", 0xffffffffffffffff, "-1"},
-		{"float32", 0x123456783fc00000, "1.5"},
-		{"float32", 0x1234567880000000, "-0"},
+		{"f(v int)", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"f(v int16)", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
+		{"f(v int16)", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
+		{"f(v int32)", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
+		{"f(v int32)", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
+		{"f(v int64)", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
+		{"f(v int64)", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
+		{"f(v int64)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"f(v float32)", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
+		{"f(v float32)", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
+		{
+			"f(b byte, r rune, p uintptr, n int)",
+			[]Arg{{Value: 7}, {Value: 0x12345678ffffffff}, {Value: 8}, {Value: 42}},
+			[]string{"7", "-1", "8", "42"},
+		},
+		{
+			"f(b int8, s ...struct{})",
+			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}}}},
+			[]string{"7", "[]struct{}(0x1234 len=2 cap=2)"},
+		},
+		// A receiver that is not an aggregate is one word.
+		{"(i I) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		{
+			"(m M) f(s string, n int)",
+			[]Arg{{}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}}, {Value: 42}},
+			[]string{"M(0x0)", "string(0x1234, len=3)", "42"},
+		},
+		// Up to Go 1.16, the trace is a flat list of words.
+		{"f(s ...struct{})", []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}, []string{"[]struct{}(0x1234 len=2 cap=2)"}},
+		{"f(s string)", []Arg{{Value: 0x1234}, {Value: 3}}, []string{"string(0x1234, len=3)"}},
+		{"f(a struct{}, n int)", []Arg{{Value: 42}}, []string{"struct{}{}", "42"}},
+		// The runtime stops printing after 10 words.
+		{
+			"f(s struct{ N int }, e struct{})",
+			[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
+			[]string{"<unknown>{...}"},
+		},
+		// The source does not match the trace.
+		{"f(n int)", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
+		{"f(n int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"42"}},
 	}
 	for i, line := range data {
-		t.Run(fmt.Sprintf("%s/%d", line.typ, i), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d/%s", i, line.sig), func(t *testing.T) {
 			t.Parallel()
-			f, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func f(v "+line.typ+") {}", 0)
+			f, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+line.sig+" {}", 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := Call{Args: Args{Values: []Arg{{Value: line.word}}}}
+			call := Call{Args: Args{Values: line.args}}
 			decl, ok := f.Decls[0].(*ast.FuncDecl)
 			if !ok {
 				t.Fatal("expected function declaration")
 			}
 			augmentCall(&call, decl)
-			if diff := cmp.Diff([]string{line.want}, call.Args.Processed); diff != "" {
-				t.Fatalf("decoded argument (-want +got):\n%s", diff)
+			if diff := cmp.Diff(line.want, call.Args.Processed); diff != "" {
+				t.Fatalf("decoded arguments (-want +got):\n%s", diff)
 			}
 		})
 	}

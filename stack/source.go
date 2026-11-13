@@ -15,6 +15,7 @@ import (
 	"go/token"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -155,6 +156,7 @@ func (p *parsedFile) getFuncAST(_ string, l int) (d *ast.FuncDecl, err error) {
 	return d, err
 }
 
+// name returns the name of a type.
 func name(n ast.Node) string {
 	switch t := n.(type) {
 	case *ast.InterfaceType:
@@ -167,65 +169,51 @@ func name(n ast.Node) string {
 		return "*" + name(t.X)
 	case *ast.BasicLit:
 		return t.Value
-	case *ast.Ellipsis:
-		return "..."
-	default:
-		return "<unknown>"
+	case *ast.FuncType:
+		// Do not print the function signature to not overload the trace.
+		return "func"
+	case *ast.StructType:
+		if len(t.Fields.List) == 0 {
+			return "struct{}"
+		}
 	}
+	// TODO(maruel): Implement anything missing.
+	return "<unknown>"
 }
 
-// fieldToType returns the type name and whether if it's an ellipsis.
-func fieldToType(f *ast.Field) (string, bool) {
+// fieldToType returns the name of the type of a receiver or parameter.
+func fieldToType(f *ast.Field) string {
 	switch arg := f.Type.(type) {
 	case *ast.ArrayType:
 		if arg.Len != nil {
 			// Array.
-			return "[" + name(arg.Len) + "]" + name(arg.Elt), false
+			return "[" + name(arg.Len) + "]" + name(arg.Elt)
 		}
 		// Slice.
-		return "[]" + name(arg.Elt), false
+		return "[]" + name(arg.Elt)
 	case *ast.Ellipsis:
-		return name(arg.Elt), true
-	case *ast.FuncType:
-		// Do not print the function signature to not overload the trace.
-		return "func", false
-	case *ast.Ident:
-		return arg.Name, false
-	case *ast.InterfaceType:
-		return "interface{}", false
-	case *ast.SelectorExpr:
-		return arg.Sel.Name, false
-	case *ast.StarExpr:
-		return "*" + name(arg.X), false
+		// A variadic argument is a slice.
+		return "[]" + name(arg.Elt)
 	case *ast.MapType:
-		return fmt.Sprintf("map[%s]%s", name(arg.Key), name(arg.Value)), false
+		return fmt.Sprintf("map[%s]%s", name(arg.Key), name(arg.Value))
 	case *ast.ChanType:
-		return "chan " + name(arg.Value), false
+		return "chan " + name(arg.Value)
 	default:
-		// TODO(maruel): Implement anything missing.
-		return "<unknown>", false
+		return name(f.Type)
 	}
 }
 
-// extractArgumentsType returns the name of the type of each input argument.
-func extractArgumentsType(f *ast.FuncDecl) ([]string, bool) {
+// extractArgumentsType returns the name of the type of each input argument,
+// starting with the receiver.
+func extractArgumentsType(f *ast.FuncDecl) []string {
 	var fields []*ast.Field
 	if f.Recv != nil {
-		if len(f.Recv.List) != 1 {
-			panic("Expect only one receiver; please fix panicparse's code")
-		}
-		// If it is an object receiver (vs a pointer receiver), its address is not
-		// printed in the stack trace so it needs to be ignored.
-		if _, ok := f.Recv.List[0].Type.(*ast.StarExpr); ok {
-			fields = append(fields, f.Recv.List[0])
-		}
+		// The receiver is the first value in the stack trace.
+		fields = f.Recv.List
 	}
 	var types []string
-	ellipsis := false
 	for _, arg := range append(fields, f.Type.Params.List...) {
-		// Assert that ellipsis is only set on the last item of fields?
-		var t string
-		t, ellipsis = fieldToType(arg)
+		t := fieldToType(arg)
 		mult := len(arg.Names)
 		if mult == 0 {
 			mult = 1
@@ -234,22 +222,24 @@ func extractArgumentsType(f *ast.FuncDecl) ([]string, bool) {
 			types = append(types, t)
 		}
 	}
-	return types, ellipsis
+	return types
 }
 
 // augmentCall walks the function and populate call accordingly.
 func augmentCall(call *Call, f *ast.FuncDecl) {
-	flatArgs := make([]*Arg, 0, len(call.Args.Values))
-	call.Args.walk(func(arg *Arg) {
-		flatArgs = append(flatArgs, arg)
-	})
-
+	// vals is the top-level values not yet consumed.
+	vals := call.Args.Values
 	pop := func() *Arg {
-		if len(flatArgs) == 0 {
+		// A word is expected. Replace a leading aggregate by its fields; an empty
+		// one holds no word.
+		for len(vals) != 0 && vals[0].IsAggregate {
+			vals = slices.Concat(vals[0].Fields.Values, vals[1:])
+		}
+		if len(vals) == 0 {
 			return nil
 		}
-		a := flatArgs[0]
-		flatArgs = flatArgs[1:]
+		a := &vals[0]
+		vals = vals[1:]
 		return a
 	}
 	popFmt := func(fmtFn func(v uint64) string) string {
@@ -267,28 +257,22 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 		if a == nil {
 			return "<nil>"
 		}
-		if a.Name != "" {
-			return a.Name
-		}
-		if a.IsOffsetTooLarge {
-			return "_"
-		}
-		return fmt.Sprintf("0x%x", a.Value)
+		return a.wordName()
 	}
 
-	types, extra := extractArgumentsType(f)
-	for i := 0; len(flatArgs) != 0; i++ {
-		var t string
+	types := extractArgumentsType(f)
+	for i := 0; len(vals) != 0; i++ {
 		if i >= len(types) {
-			if !extra {
-				// These are unexpected value! Print them as hex.
+			// These are unexpected values! Print them raw.
+			if vals[0].IsAggregate {
+				call.Args.Processed = append(call.Args.Processed, vals[0].String())
+				vals = vals[1:]
+			} else {
 				call.Args.Processed = append(call.Args.Processed, popName())
-				continue
 			}
-			t = types[len(types)-1]
-		} else {
-			t = types[i]
+			continue
 		}
+		t := types[i]
 		var str string
 		switch t {
 		case "float32":
@@ -313,7 +297,7 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 			str = popFmt(func(v uint64) string {
 				return strconv.FormatInt(signedWord(v<<48)>>48, 10)
 			})
-		case "int32":
+		case "int32", "rune":
 			str = popFmt(func(v uint64) string {
 				return strconv.FormatInt(signedWord(v<<32)>>32, 10)
 			})
@@ -321,7 +305,7 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 			str = popFmt(func(v uint64) string {
 				return strconv.FormatInt(signedWord(v), 10)
 			})
-		case "uint", "uint8", "uint16", "uint32", "uint64":
+		case "byte", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
 			str = popFmt(func(v uint64) string {
 				return strconv.FormatUint(v, 10)
 			})
@@ -340,7 +324,9 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 			str = fmt.Sprintf("%s(%s, len=%s)", t, name, lenStr)
 		default:
 			switch {
-			case strings.HasPrefix(t, "*"):
+			case strings.HasPrefix(t, "*"), strings.HasPrefix(t, "chan "), strings.HasPrefix(t, "map["), t == "func",
+				i == 0 && f.Recv != nil && !vals[0].IsAggregate:
+				// These are one word. A receiver is never an interface.
 				str = fmt.Sprintf("%s(%s)", t, popName())
 			case strings.HasPrefix(t, "[]"):
 				name := popName()
@@ -351,25 +337,28 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 					return strconv.FormatUint(v, 10)
 				})
 				str = fmt.Sprintf("%s(%s len=%s cap=%s)", t, name, lenStr, capStr)
-			default:
-				if i < len(call.Args.Values) && call.Args.Values[i].IsAggregate {
-					// If top-level argument is an aggregate-type, include each
-					// of its sub-arguments.
-					v := &call.Args.Values[i].Fields
-					var fields []string
-					v.walk(func(_ *Arg) {
-						fields = append(fields, popName())
-					})
-					if v.Elided {
-						fields = append(fields, "...")
-					}
-					str = fmt.Sprintf("%s{%s}", t, strings.Join(fields, ", "))
-				} else {
-					// Assumes it's an interface. For now, discard the object
-					// value, which is probably not a good idea.
-					str = fmt.Sprintf("%s(%s)", t, popName())
-					pop()
+			case vals[0].IsAggregate:
+				// The argument is an aggregate; include each of its words. An
+				// empty struct or array has none.
+				v := &vals[0].Fields
+				vals = vals[1:]
+				var fields []string
+				v.walk(func(a *Arg) {
+					fields = append(fields, a.wordName())
+				})
+				if v.elided() {
+					fields = append(fields, "...")
 				}
+				str = fmt.Sprintf("%s{%s}", t, strings.Join(fields, ", "))
+			case t == "struct{}":
+				// Up to Go 1.16, the trace is a flat list of words and an empty
+				// struct has none.
+				str = "struct{}{}"
+			default:
+				// Assumes it's an interface. For now, discard the object
+				// value, which is probably not a good idea.
+				str = fmt.Sprintf("%s(%s)", t, popName())
+				pop()
 			}
 		}
 		call.Args.Processed = append(call.Args.Processed, str)

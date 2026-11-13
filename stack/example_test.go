@@ -117,7 +117,7 @@ func Example_text() {
 	// panic: 42
 	//
 	// 1: running [Created by main.main @ main.go:7]
-	//     main main.go:17 crashy.die(42)
+	//     main main.go:17 crashy.die(crashy{}, 42)
 	//     main main.go:8  main.func1()
 	// 1: select (no cases)
 	//     main main.go:10 main()
