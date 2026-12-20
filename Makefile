@@ -37,6 +37,7 @@ fix: $(GCL)
 # custom-gcl run also checks the gofmt and goimports formatters configured in
 # .golangci.yml.
 verify: $(GCL)
+	@go tool release check
 	@go mod tidy -diff
 	@go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 	@./$(GCL) config verify
