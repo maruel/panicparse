@@ -8,8 +8,10 @@
 package stack
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -22,9 +24,37 @@ import (
 
 // Private stuff.
 
-// cacheAST is a cache of parsed Go sources.
+// cacheAST is a cache of parsed Go sources and of the type declarations of
+// their packages.
 type cacheAST struct {
 	parsed map[string]*parsedFile
+	// index maps a directory to the names of its Go files, except tests, that
+	// may declare each name. Every package-level type name of a valid file is
+	// listed; a file can also be listed for a name it does not declare.
+	index map[string]map[string][]string
+	// decls maps a package-level type to the file declaring it, nil when no or
+	// several files that the local build context selects declare it.
+	decls map[typeKey]*parsedFile
+	// goroot is the local GOROOT, to locate a standard library package.
+	goroot string
+	// gomods maps a local module root to its module path.
+	gomods map[string]string
+	// dirs maps an import path to the local directory of a package that the
+	// dump executes, or "" when several directories have that import path.
+	dirs map[string]string
+}
+
+// newCacheAST returns a cache that locates imported packages in the local
+// GOROOT goroot, the modules gomods and the directories dirs.
+func newCacheAST(goroot string, gomods, dirs map[string]string) *cacheAST {
+	return &cacheAST{
+		parsed: map[string]*parsedFile{},
+		index:  map[string]map[string][]string{},
+		decls:  map[typeKey]*parsedFile{},
+		goroot: goroot,
+		gomods: gomods,
+		dirs:   dirs,
+	}
 }
 
 // augmentGoroutine processes source files to improve call to be more
@@ -43,17 +73,207 @@ func (c *cacheAST) augmentGoroutine(g *Goroutine) error {
 			err = err1
 		}
 		if p := c.parsed[call.LocalSrcPath]; p != nil {
-			fields, err1 := p.funcFields(&call.Func, call.Line)
+			sig, err1 := p.funcSignature(&call.Func, call.Line)
 			if err1 != nil {
 				err = err1
 				continue
 			}
-			if len(fields) != 0 {
-				call.augment(fields)
+			if len(sig.fields) != 0 {
+				call.augment(c, &sig)
 			}
 		}
 	}
 	return err
+}
+
+// typeKey identifies a package-level type by the directory and the name of
+// its package and its name.
+type typeKey struct {
+	dir string
+	// pkg is the package name, or "" to accept the package of any file of dir.
+	pkg  string
+	name string
+}
+
+// declaration returns the declaration of type k and the file declaring it,
+// among the Go files of the directory that the local build context selects,
+// except tests. It reads and indexes the files of a directory once, and
+// parses only the files that the index lists for the name.
+func (c *cacheAST) declaration(k typeKey) (*parsedFile, *ast.TypeSpec) {
+	p, ok := c.decls[k]
+	if !ok {
+		idx, ok := c.index[k.dir]
+		if !ok {
+			idx = map[string][]string{}
+			entries, _ := os.ReadDir(k.dir)
+			for _, e := range entries {
+				n := e.Name()
+				if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+					continue
+				}
+				/* #nosec G304 */
+				if src, err := os.ReadFile(k.dir + "/" + n); err == nil {
+					for _, t := range declaredTypes(src) {
+						idx[t] = append(idx[t], n)
+					}
+				}
+			}
+			c.index[k.dir] = idx
+		}
+		n := 0
+		for _, f := range idx[k.name] {
+			if ok, err := build.Default.MatchFile(k.dir, f); err != nil || !ok {
+				continue
+			}
+			f = k.dir + "/" + f
+			_ = c.loadFile(f)
+			if q := c.parsed[f]; q != nil && (k.pkg == "" || q.parsed.Name.Name == k.pkg) && q.types[k.name] != nil {
+				p = q
+				n++
+			}
+		}
+		if n != 1 {
+			p = nil
+		}
+		c.decls[k] = p
+	}
+	if p == nil {
+		return nil, nil
+	}
+	return p, p.types[k.name]
+}
+
+// declaredTypes returns a superset of the names of the types that Go source
+// src declares at package level: every name of a valid file, possibly with
+// other identifiers. It skips comments and literals and tracks nesting,
+// without allocating per token. The keyword "type" carries across newlines
+// and comments, since Go inserts no semicolon after it. Inside "type (", it
+// takes the first identifier after "(", ";" or a line break as a name, which
+// includes the continuation line of a specification split across lines.
+func declaredTypes(src []byte) []string {
+	var names []string
+	// depth is the nesting of parentheses, brackets and braces.
+	depth := 0
+	// group is true inside "type (".
+	group := false
+	// spec is true when the next identifier starts a type specification;
+	// typ is true right after the keyword "type" at package level.
+	spec, typ := false, false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			continue
+		case c == '\n' || c == ';':
+			spec = group && depth == 1
+			typ = typ && c == '\n'
+			continue
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
+			n := bytes.IndexByte(src[i:], '\n')
+			if n < 0 {
+				return names
+			}
+			i += n - 1
+			continue
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
+			n := bytes.Index(src[i+2:], []byte("*/"))
+			if n < 0 {
+				return names
+			}
+			if bytes.IndexByte(src[i+2:i+2+n], '\n') >= 0 {
+				spec = group && depth == 1
+			}
+			i += n + 3
+			continue
+		case c == '"' || c == '\'' || c == '`':
+			for i++; i < len(src) && src[i] != c; i++ {
+				if src[i] == '\\' && c != '`' {
+					i++
+				}
+			}
+		case c == '(' && typ:
+			group = true
+			depth++
+			spec, typ = true, false
+			continue
+		case c == '(' || c == '[' || c == '{':
+			depth++
+		case c == ')' || c == ']' || c == '}':
+			depth--
+			group = group && depth != 0
+		case c == '_' || c >= 0x80 || ('a' <= c|0x20 && c|0x20 <= 'z'):
+			j := i
+			for j < len(src) && (src[j] == '_' || src[j] >= 0x80 || ('a' <= src[j]|0x20 && src[j]|0x20 <= 'z') || ('0' <= src[j] && src[j] <= '9')) {
+				j++
+			}
+			id := src[i:j]
+			i = j - 1
+			if spec || typ {
+				names = append(names, string(id))
+				spec, typ = false, false
+				continue
+			}
+			typ = depth == 0 && string(id) == "type"
+			continue
+		}
+		spec, typ = false, false
+	}
+	return names
+}
+
+// importDir returns the local directory of the package with import path p, or
+// "" when it cannot be located: a directory of the dump, then a module, then
+// the standard library.
+func (c *cacheAST) importDir(p string) string {
+	if d, ok := c.dirs[p]; ok {
+		return d
+	}
+	dir := ""
+	best := -1
+	for root, mod := range c.gomods {
+		rest, ok := strings.CutPrefix(p, mod)
+		if !ok || (rest != "" && rest[0] != '/') || len(mod) < best {
+			continue
+		}
+		if len(mod) == best {
+			// Two modules have this path.
+			dir = ""
+			continue
+		}
+		best = len(mod)
+		dir = root + rest
+	}
+	if best != -1 {
+		return dir
+	}
+	if first, _, _ := strings.Cut(p, "/"); c.goroot != "" && !strings.Contains(first, ".") {
+		return c.goroot + "/src/" + p
+	}
+	return ""
+}
+
+// lookup returns the declaration of type name in the package of file f: in f,
+// else in another file of its directory.
+func (c *cacheAST) lookup(f *parsedFile, name string) (*parsedFile, *ast.TypeSpec) {
+	if s := f.types[name]; s != nil {
+		return f, s
+	}
+	n := f.file.Name()
+	return c.declaration(typeKey{dir: n[:max(strings.LastIndexByte(n, '/'), 0)], pkg: f.parsed.Name.Name, name: name})
+}
+
+// imported returns the declaration of exported type name of the package that
+// file f imports as pkg.
+func (c *cacheAST) imported(f *parsedFile, pkg, name string) (*parsedFile, *ast.TypeSpec) {
+	p, n := f.importOf(pkg)
+	if p == "" {
+		return nil, nil
+	}
+	dir := c.importDir(p)
+	if dir == "" {
+		return nil, nil
+	}
+	return c.declaration(typeKey{dir: dir, pkg: n, name: name})
 }
 
 // loadFile loads a Go source file and parses the AST tree.
@@ -77,12 +297,171 @@ func (c *cacheAST) loadFile(fileName string) error {
 		return err
 	}
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, fileName, src, parser.ParseComments)
+	parsed, err := parser.ParseFile(fset, fileName, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return fmt.Errorf("failed to parse %w", err)
 	}
 	c.parsed[fileName] = newParsedFile(fset, parsed)
 	return nil
+}
+
+// value returns a decoded as a value of type e declared in env.
+//
+// A value prints as Go source would convert it: "7" for an int, "I(7)" for a
+// named integer type I, "*T(0xc000010000)" for a pointer. A string or slice
+// prints its pointer and length, an interface its two words or "error(nil)".
+// A struct or an array prints its fields or elements positionally, each
+// decoded by its own type: "T{42, true, string(0x4a1c0b, len=3), 1.5}".
+//
+// A word that the runtime did not print is "_". It returns false when e cannot
+// be resolved or a does not have the layout of e.
+func (c *cacheAST) value(env typeEnv, e ast.Expr, a *Arg) (string, bool) {
+	name := typeName(e)
+	env, u, ok := c.underlying(env, e)
+	if !ok {
+		return "", false
+	}
+	switch t := u.(type) {
+	case *ast.Ident:
+		switch t.Name {
+		case "any", "error":
+			return a.iface(name)
+		case "string":
+			if w, ok := a.words(2); ok {
+				return fmt.Sprintf("%s(%s, len=%s)", name, w[0].wordName(), w[1].count()), true
+			}
+			return "", false
+		case "complex64":
+			if w, ok := a.words(2); ok && !w[0].IsOffsetTooLarge && !w[1].IsOffsetTooLarge {
+				v := complex(math.Float32frombits(uint32(w[0].Value&math.MaxUint32)), math.Float32frombits(uint32(w[1].Value&math.MaxUint32)))
+				return name + strconv.FormatComplex(complex128(v), 'g', -1, 64), true
+			}
+			return "", false
+		case "complex128":
+			if w, ok := a.words(2); ok && !w[0].IsOffsetTooLarge && !w[1].IsOffsetTooLarge {
+				v := complex(math.Float64frombits(w[0].Value), math.Float64frombits(w[1].Value))
+				return name + strconv.FormatComplex(v, 'g', -1, 128), true
+			}
+			return "", false
+		}
+		if a.IsAggregate {
+			return "", false
+		}
+		s, ok := decodeWord(t.Name, a.Value)
+		if a.IsOffsetTooLarge {
+			s = "_"
+		}
+		if !ok || name == t.Name {
+			return s, ok
+		}
+		return name + "(" + s + ")", true
+	case *ast.InterfaceType:
+		return a.iface(name)
+	case *ast.Ellipsis:
+		return a.slice(name)
+	case *ast.ArrayType:
+		if t.Len == nil {
+			return a.slice(name)
+		}
+		if !a.IsAggregate || a.Fields.Elided {
+			return "", false
+		}
+		if l, ok := t.Len.(*ast.BasicLit); ok {
+			if n, err := strconv.ParseInt(l.Value, 0, 64); err == nil && n != int64(len(a.Fields.Values)) {
+				return "", false
+			}
+		}
+		elems := make([]string, len(a.Fields.Values))
+		for i := range a.Fields.Values {
+			if elems[i], ok = c.value(env, t.Elt, &a.Fields.Values[i]); !ok {
+				return "", false
+			}
+		}
+		return name + "{" + strings.Join(elems, ", ") + "}", true
+	case *ast.StructType:
+		if !a.IsAggregate || a.Fields.Elided {
+			return "", false
+		}
+		v := a.Fields.Values
+		fields := make([]string, 0, len(v))
+		for _, f := range t.Fields.List {
+			for range max(len(f.Names), 1) {
+				i := len(fields)
+				if i == len(v) {
+					return "", false
+				}
+				s, ok := c.value(env, f.Type, &v[i])
+				if !ok {
+					return "", false
+				}
+				fields = append(fields, s)
+			}
+		}
+		if len(fields) != len(v) {
+			return "", false
+		}
+		return name + "{" + strings.Join(fields, ", ") + "}", true
+	case *ast.StarExpr, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.SelectorExpr:
+		if a.IsAggregate {
+			return "", false
+		}
+		return name + "(" + a.wordName() + ")", true
+	}
+	return "", false
+}
+
+// maxHops bounds the declarations followed from a type name to its
+// underlying type, against a cycle in sources that do not compile.
+const maxHops = 16
+
+// underlying returns the type literal, predeclared type name or
+// "unsafe.Pointer" that e denotes in env, and the scope of that expression.
+//
+// It follows type names declared in the package of env and in the packages it
+// imports, without substituting type arguments. It returns false for a type
+// parameter, a type declared in a function body or a name it cannot locate.
+//
+// A predeclared type name is shadowed only by a declaration in the same file.
+func (c *cacheAST) underlying(env typeEnv, e ast.Expr) (typeEnv, ast.Expr, bool) {
+	for range maxHops {
+		var f *parsedFile
+		var s *ast.TypeSpec
+		switch t := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			if slices.Contains(env.opaque, t.Name) {
+				return env, nil, false
+			}
+			if _, ok := env.file.types[t.Name]; !ok {
+				if _, ok := types.Universe.Lookup(t.Name).(*types.TypeName); ok {
+					return env, t, true
+				}
+			}
+			f, s = c.lookup(env.file, t.Name)
+		case *ast.SelectorExpr:
+			x, ok := t.X.(*ast.Ident)
+			if !ok {
+				return env, nil, false
+			}
+			if p, _ := env.file.importOf(x.Name); p == "unsafe" && t.Sel.Name == "Pointer" {
+				return env, t, true
+			}
+			f, s = c.imported(env.file, x.Name, t.Sel.Name)
+		case *ast.IndexExpr:
+			e = t.X
+			continue
+		case *ast.IndexListExpr:
+			e = t.X
+			continue
+		default:
+			return env, t, true
+		}
+		if s == nil {
+			return env, nil, false
+		}
+		env = typeEnv{file: f, opaque: fieldNames(s.TypeParams)}
+		e = s.Type
+	}
+	return env, nil, false
 }
 
 // parsedFile is a processed Go source file.
@@ -93,9 +472,9 @@ type parsedFile struct {
 	// name of a function declared under a "//go:linkname local pkg.name"
 	// directive, e.g. "time.Sleep" to "timeSleep" in package runtime.
 	linknames map[string]string
-	// types holds the type names declared in the file, to tell a method from
-	// an inlining chain element.
-	types map[string]struct{}
+	// types maps the type names declared at package level in the file to
+	// their declaration.
+	types map[string]*ast.TypeSpec
 	// aliases maps each alias declared in the file to its target, to match a
 	// method declared on an alias with the aliased type the runtime prints.
 	aliases map[string]typeRef
@@ -106,7 +485,7 @@ func newParsedFile(fset *token.FileSet, f *ast.File) *parsedFile {
 	p := &parsedFile{
 		file:    fset.File(f.Pos()),
 		parsed:  f,
-		types:   map[string]struct{}{},
+		types:   map[string]*ast.TypeSpec{},
 		aliases: map[string]typeRef{},
 	}
 	for _, d := range f.Decls {
@@ -119,7 +498,7 @@ func newParsedFile(fset *token.FileSet, f *ast.File) *parsedFile {
 			if !ok {
 				continue
 			}
-			p.types[ts.Name.Name] = struct{}{}
+			p.types[ts.Name.Name] = ts
 			if ts.Assign.IsValid() {
 				// Only a type name of the package can be a receiver.
 				e, ptr := baseType(ts.Type)
@@ -146,8 +525,8 @@ func newParsedFile(fset *token.FileSet, f *ast.File) *parsedFile {
 	return p
 }
 
-// funcFields returns the receiver and parameters of the function f executing
-// line l, in the order the runtime prints them.
+// funcSignature returns the declaration of the function f executing line l,
+// or a signature without fields when none matches.
 //
 // [Func.Name] is "f", "T.m", "(*T).m", "G[...].m" or "init.0", followed by the
 // closure path of a function literal. The declaration must have that name, or
@@ -170,10 +549,10 @@ func newParsedFile(fset *token.FileSet, f *ast.File) *parsedFile {
 // a chain. A type T declared in another file is indistinguishable from a
 // function T that inlined f, so a closure of method T.f whose line now falls
 // in a function f is decoded with the literal of f.
-func (p *parsedFile) funcFields(f *Func, l int) ([]*ast.Field, error) {
+func (p *parsedFile) funcSignature(f *Func, l int) (signature, error) {
 	if n := p.file.LineCount(); l > n {
 		// The sources on disk do not match the sources used to build the binary.
-		return nil, fmt.Errorf("line %d is over line count of %d", l, n)
+		return signature{}, fmt.Errorf("line %d is over line count of %d", l, n)
 	}
 	name := f.Name
 	if local, ok := p.linknames[f.Complete]; ok {
@@ -203,22 +582,141 @@ func (p *parsedFile) funcFields(f *Func, l int) ([]*ast.Field, error) {
 		}
 		if scope != nil {
 			// Several declarations match.
-			return nil, nil
+			return signature{}, nil
 		}
 		scope = d
 		depth = n
 	}
 	if scope == nil {
-		return nil, nil
+		return signature{}, nil
 	}
 	if d, ok := scope.(*ast.FuncDecl); ok && depth == 0 {
-		return declFields(d), nil
+		return p.declSignature(d), nil
 	}
 	lits := p.funcLits(scope, depth, l)
 	if len(lits) != 1 {
-		return nil, nil
+		return signature{}, nil
 	}
-	return lits[0].Type.Params.List, nil
+	return signature{fields: lits[0].Type.Params.List, env: typeEnv{file: p, opaque: opaqueNames(scope)}}, nil
+}
+
+// declSignature returns the signature of d.
+func (p *parsedFile) declSignature(d *ast.FuncDecl) signature {
+	s := signature{fields: d.Type.Params.List, env: typeEnv{file: p, opaque: opaqueNames(d)}}
+	if d.Recv != nil {
+		s.fields = slices.Concat(d.Recv.List, s.fields)
+		s.dict = d.Type.TypeParams != nil || len(recvTypeParams(d)) != 0
+	}
+	return s
+}
+
+// importOf returns the import path of the package that p imports as pkg and
+// its package name, or "" when no or several imports match.
+//
+// The package name of an import without an alias is its last path element, or
+// the element before a major version suffix "/v2". It is "" for an import with
+// an alias, which identifies the package alone.
+func (p *parsedFile) importOf(pkg string) (imp, name string) {
+	for _, s := range p.parsed.Imports {
+		v, err := strconv.Unquote(s.Path.Value)
+		if err != nil {
+			continue
+		}
+		elems := strings.Split(v, "/")
+		n := elems[len(elems)-1]
+		if len(elems) > 1 && len(n) > 1 && n[0] == 'v' && isCounter(n[1:]) {
+			n = elems[len(elems)-2]
+		}
+		local := n
+		if s.Name != nil {
+			local = s.Name.Name
+			n = ""
+		}
+		if local != pkg {
+			continue
+		}
+		if imp != "" {
+			return "", ""
+		}
+		imp = v
+		name = n
+	}
+	return imp, name
+}
+
+// signature is the declaration of the function that a call executes.
+type signature struct {
+	// fields are the receiver then the parameters, in the order the runtime
+	// prints them.
+	fields []*ast.Field
+	// env is the scope of the field types.
+	env typeEnv
+	// dict is true when the runtime prints the instantiation dictionary in the
+	// receiver slot: a method of a generic type or a generic method.
+	dict bool
+}
+
+// typeEnv is the scope of a type expression.
+type typeEnv struct {
+	// file declares the expression.
+	file *parsedFile
+	// opaque are the names that do not denote a package-level type: type
+	// parameters and types declared in a function body.
+	opaque []string
+}
+
+// opaqueNames returns the type parameters of declaration d and of its
+// receiver, and the names of the types declared in its body.
+func opaqueNames(d ast.Decl) []string {
+	var names []string
+	if f, ok := d.(*ast.FuncDecl); ok {
+		names = fieldNames(f.Type.TypeParams)
+		for _, e := range recvTypeParams(f) {
+			if id, ok := e.(*ast.Ident); ok {
+				names = append(names, id.Name)
+			}
+		}
+	}
+	ast.Inspect(d, func(n ast.Node) bool {
+		if s, ok := n.(*ast.TypeSpec); ok {
+			names = append(names, s.Name.Name)
+		}
+		return true
+	})
+	return names
+}
+
+// fieldNames returns the names that l declares.
+func fieldNames(l *ast.FieldList) []string {
+	if l == nil {
+		return nil
+	}
+	var names []string
+	for _, f := range l.List {
+		for _, n := range f.Names {
+			names = append(names, n.Name)
+		}
+	}
+	return names
+}
+
+// recvTypeParams returns the type parameters of the receiver of d: "E" in
+// "func (g *G[E]) f()".
+func recvTypeParams(d *ast.FuncDecl) []ast.Expr {
+	if d.Recv == nil || len(d.Recv.List) != 1 {
+		return nil
+	}
+	e := ast.Unparen(d.Recv.List[0].Type)
+	if s, ok := e.(*ast.StarExpr); ok {
+		e = ast.Unparen(s.X)
+	}
+	switch x := e.(type) {
+	case *ast.IndexExpr:
+		return []ast.Expr{x.Index}
+	case *ast.IndexListExpr:
+		return x.Indices
+	}
+	return nil
 }
 
 // funcLits returns the function literals in n spanning line l and nested depth
@@ -247,15 +745,6 @@ func (p *parsedFile) funcLits(n ast.Node, depth, l int) []*ast.FuncLit {
 // it.
 func (p *parsedFile) spans(n ast.Node, l int) bool {
 	return p.file.Line(n.Pos()) <= l && l <= p.file.Line(n.End())
-}
-
-// declFields returns the receiver and parameters of d.
-func declFields(d *ast.FuncDecl) []*ast.Field {
-	var fields []*ast.Field
-	if d.Recv != nil {
-		fields = d.Recv.List
-	}
-	return slices.Concat(fields, d.Type.Params.List)
 }
 
 // declDepth returns the number of function literal levels in the closure path
@@ -481,23 +970,6 @@ func typeName(e ast.Expr) string {
 		return typeName(t.X) + "[" + strings.Join(args, ",") + "]"
 	}
 	return "<unknown>"
-}
-
-// extractArgumentsType returns the name of the type of each value declared by
-// fields.
-func extractArgumentsType(fields []*ast.Field) []string {
-	var names []string
-	for _, arg := range fields {
-		t := typeName(arg.Type)
-		mult := len(arg.Names)
-		if mult == 0 {
-			mult = 1
-		}
-		for range mult {
-			names = append(names, t)
-		}
-	}
-	return names
 }
 
 // decodeWord decodes a stack word as predeclared type t. It returns false for

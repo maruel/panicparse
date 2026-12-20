@@ -313,7 +313,7 @@ func (s *Snapshot) guessPaths() bool {
 //
 // Returns the last error that occurred while processing files.
 func (s *Snapshot) augment() error {
-	c := cacheAST{parsed: map[string]*parsedFile{}}
+	c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
 	var err error
 	for _, g := range s.Goroutines {
 		if err1 := c.augmentGoroutine(g); err1 != nil {
@@ -321,6 +321,33 @@ func (s *Snapshot) augment() error {
 		}
 	}
 	return err
+}
+
+// importDirs maps the import path of each package that a call executes to the
+// local directory of its sources, or "" when several directories have that
+// import path. The version of a module in the module cache is dropped:
+// "example.com/m@v1.2.0/sub" is "example.com/m/sub".
+func (s *Snapshot) importDirs() map[string]string {
+	dirs := map[string]string{}
+	for _, g := range s.Goroutines {
+		for i := range g.Stack.Calls {
+			c := &g.Stack.Calls[i]
+			if c.LocalSrcPath == "" || c.ImportPath == "main" {
+				continue
+			}
+			p := c.ImportPath
+			if before, after, ok := strings.Cut(p, "@"); ok {
+				_, rest, _ := strings.Cut(after, "/")
+				p = strings.TrimSuffix(before+"/"+rest, "/")
+			}
+			d := path.Dir(c.LocalSrcPath)
+			if old, ok := dirs[p]; ok && old != d {
+				d = ""
+			}
+			dirs[p] = d
+		}
+	}
+	return dirs
 }
 
 // findRoots sets member RemoteGOROOT, RemoteGOPATHs and LocalGomods.

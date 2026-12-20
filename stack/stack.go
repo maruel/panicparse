@@ -231,44 +231,65 @@ func (a *Arg) similar(r *Arg, similar Similarity) bool {
 	}
 }
 
-// augment returns the argument decoded as type t.
-func (a *Arg) augment(t string) string {
+// words returns the n words of an aggregate of n words.
+func (a *Arg) words(n int) ([]Arg, bool) {
+	v := a.Fields.Values
+	if !a.IsAggregate || a.Fields.Elided || len(v) != n {
+		return nil, false
+	}
+	for i := range v {
+		if v[i].IsAggregate {
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+// count returns the word as a decimal length, or "_" when the runtime did not
+// print it.
+func (a *Arg) count() string {
+	if a.IsOffsetTooLarge {
+		return "_"
+	}
+	return strconv.FormatUint(a.Value, 10)
+}
+
+// iface returns the interface value a of type t: "t(nil)" or "t{type, data}".
+func (a *Arg) iface(t string) (string, bool) {
+	w, ok := a.words(2)
+	switch {
+	case !ok:
+		return "", false
+	case w[0].wordName() == "0x0" && w[1].wordName() == "0x0":
+		return t + "(nil)", true
+	default:
+		return fmt.Sprintf("%s{%s, %s}", t, w[0].wordName(), w[1].wordName()), true
+	}
+}
+
+// slice returns the slice value a of type t.
+func (a *Arg) slice(t string) (string, bool) {
+	w, ok := a.words(3)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s(%s len=%s cap=%s)", t, w[0].wordName(), w[1].count(), w[2].count()), true
+}
+
+// raw returns the argument as type t with its words in hexadecimal: "t(0x7)"
+// or "t{0x1, 0x2, ...}".
+func (a *Arg) raw(t string) string {
 	if !a.IsAggregate {
-		if s, ok := decodeWord(t, a.Value); ok {
-			if a.IsOffsetTooLarge {
-				return "_"
-			}
-			return s
-		}
-		return fmt.Sprintf("%s(%s)", t, a.wordName())
+		return t + "(" + a.wordName() + ")"
 	}
-	var words []*Arg
+	var fields []string
 	a.Fields.walk(func(w *Arg) {
-		words = append(words, w)
-	})
-	elided := a.Fields.elided()
-	if !elided {
-		count := func(w *Arg) string {
-			if w.IsOffsetTooLarge {
-				return "_"
-			}
-			return strconv.FormatUint(w.Value, 10)
-		}
-		switch {
-		case t == "string" && len(words) == 2:
-			return fmt.Sprintf("%s(%s, len=%s)", t, words[0].wordName(), count(words[1]))
-		case strings.HasPrefix(t, "[]") && len(words) == 3:
-			return fmt.Sprintf("%s(%s len=%s cap=%s)", t, words[0].wordName(), count(words[1]), count(words[2]))
-		}
-	}
-	fields := make([]string, 0, len(words)+1)
-	for _, w := range words {
 		fields = append(fields, w.wordName())
-	}
-	if elided {
+	})
+	if a.Fields.elided() {
 		fields = append(fields, "...")
 	}
-	return fmt.Sprintf("%s{%s}", t, strings.Join(fields, ", "))
+	return t + "{" + strings.Join(fields, ", ") + "}"
 }
 
 // Args is a series of function call arguments.
@@ -573,21 +594,37 @@ func (c *Call) merge(r *Call) Call {
 	}
 }
 
-// augment decodes the arguments with the types declared by fields, the
-// receiver then the parameters of the function.
+// augment decodes the arguments with the declaration s of the function,
+// resolving type names with r.
 //
 // The runtime prints one value per receiver and parameter: a word, or an
 // aggregate for a struct, array, string, slice, interface or complex number.
-func (c *Call) augment(fields []*ast.Field) {
-	types := extractArgumentsType(fields)
+// A value that does not decode by its declared type is the type name and its
+// raw words. The receiver slot of a method of a generic type or of a generic
+// method holds the instantiation dictionary instead: "dict=0x4a1c0b".
+func (c *Call) augment(r *cacheAST, s *signature) {
+	var types []ast.Expr
+	for _, f := range s.fields {
+		for range max(len(f.Names), 1) {
+			types = append(types, f.Type)
+		}
+	}
 	for i := range c.Args.Values {
 		a := &c.Args.Values[i]
-		if i < len(types) {
-			c.Args.Processed = append(c.Args.Processed, a.augment(types[i]))
-		} else {
+		var v string
+		switch {
+		case i >= len(types):
 			// The source does not match the trace.
-			c.Args.Processed = append(c.Args.Processed, a.String())
+			v = a.String()
+		case i == 0 && s.dict && !a.IsAggregate:
+			v = "dict=" + a.wordName()
+		default:
+			var ok bool
+			if v, ok = r.value(s.env, types[i], a); !ok {
+				v = a.raw(typeName(types[i]))
+			}
 		}
+		c.Args.Processed = append(c.Args.Processed, v)
 	}
 }
 

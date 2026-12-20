@@ -39,3 +39,17 @@
   line falls in a function of the same name, in another literal at the same
   depth of the same function, or, for a closure `T.f.func1` of a method whose
   type `T` is declared in another file, in a function `f`.
+- Source analysis decodes values with their declared types. A type name is
+  resolved in its file, in another file of its package, and in an imported
+  package located in the dump, the local modules or the local GOROOT; type
+  parameters, types declared in a function body, packages whose sources are
+  not found and, without an import alias, packages whose name differs from the
+  last element of their import path keep the raw rendering. For example
+  `I(7)` for `type I int`, `Duration(3600000000000)`, `complex128(1+2i)`,
+  `error(nil)`, `S(0x4a1c0b, len=3)` for `type S string`, and struct fields and
+  array elements positionally, each by its own type:
+  `T{42, true, string(0x4a1c0b, len=3), 1.5}`, `[2]P{P{1, 2}, P{3, 4}}`. An
+  aggregate whose words do not match its declaration, e.g. one elided after 10
+  words, keeps its raw words, `T{0x1, 0x2, ...}`. The receiver slot of a method
+  of a generic type or of a generic method, where the runtime prints the
+  instantiation dictionary, is `dict=0x4a1c0b`.

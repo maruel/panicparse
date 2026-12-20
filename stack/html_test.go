@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/maruel/panicparse/v2/internal/internaltest"
 )
 
@@ -248,6 +249,28 @@ func TestSymbol(t *testing.T) {
 
 func TestSnapshot(t *testing.T) {
 	t.Parallel()
+	t.Run("importDirs", func(t *testing.T) {
+		t.Parallel()
+		calls := []Call{
+			{ImportPath: "main", LocalSrcPath: "/src/m/main.go"},
+			{ImportPath: "example.com/m@v1.2.0/sub", LocalSrcPath: "/gopath/pkg/mod/example.com/m@v1.2.0/sub/a.go"},
+			{ImportPath: "example.com/n@v1.0.0", LocalSrcPath: "/gopath/pkg/mod/example.com/n@v1.0.0/a.go"},
+			{ImportPath: "example.com/n@v1.1.0", LocalSrcPath: "/gopath/pkg/mod/example.com/n@v1.1.0/a.go"},
+			{ImportPath: "net/http", LocalSrcPath: "/goroot/src/net/http/server.go"},
+			{ImportPath: "net/http", LocalSrcPath: "/goroot/src/net/http/transport.go"},
+			{ImportPath: "unknown"},
+		}
+		s := Snapshot{Goroutines: []*Goroutine{{Stack: Stack{Calls: calls}}}}
+		want := map[string]string{
+			"example.com/m/sub": "/gopath/pkg/mod/example.com/m@v1.2.0/sub",
+			// Two versions of a module.
+			"example.com/n": "",
+			"net/http":      "/goroot/src/net/http",
+		}
+		if diff := cmp.Diff(want, s.importDirs()); diff != "" {
+			t.Fatalf("importDirs (-want +got):\n%s", diff)
+		}
+	})
 	t.Run("ToHTML", func(t *testing.T) {
 		t.Parallel()
 		data := internaltest.PanicOutputs()["race"]

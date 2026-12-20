@@ -1820,67 +1820,62 @@ func TestTrimCurlyBrackets(t *testing.T) {
 	}
 }
 
-func BenchmarkScanSnapshot_Guess(b *testing.B) {
-	b.ReportAllocs()
+func BenchmarkScanSnapshot(b *testing.B) {
 	data := internaltest.StaticPanicwebOutput()
-	opts := defaultOpts()
-	opts.GuessPaths = true
-	b.ResetTimer()
-	for range b.N {
-		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
+	scan := func(b *testing.B, opts *Opts) {
+		b.ReportAllocs()
+		for range b.N {
+			s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
+			if !errors.Is(err, io.EOF) {
+				b.Fatal(err)
+			}
+			if s == nil {
+				b.Fatal("missing context")
+			}
+		}
+	}
+	b.Run("Guess", func(b *testing.B) {
+		opts := defaultOpts()
+		opts.GuessPaths = true
+		scan(b, opts)
+	})
+	b.Run("NoGuess", func(b *testing.B) {
+		scan(b, defaultOpts())
+	})
+	// Analyze decodes the arguments of the standard library frames with the
+	// local GOROOT sources.
+	b.Run("Analyze", func(b *testing.B) {
+		scan(b, DefaultOpts())
+	})
+	b.Run("Passthru", func(b *testing.B) {
+		b.ReportAllocs()
+		buf := make([]byte, b.N)
+		for i := range buf {
+			buf[i] = 'i'
+			if i%16 == 0 {
+				buf[i] = '\n'
+			}
+		}
+		prefix := bytes.Buffer{}
+		prefix.Grow(len(buf))
+		r := bytes.NewReader(buf)
+		opts := defaultOpts()
+		b.ResetTimer()
+		s, suffix, err := ScanSnapshot(r, &prefix, opts)
 		if !errors.Is(err, io.EOF) {
 			b.Fatal(err)
 		}
-		if s == nil {
-			b.Fatal("missing context")
+		if s != nil {
+			b.Fatalf("unexpected %v", s)
 		}
-	}
-}
-
-func BenchmarkScanSnapshot_NoGuess(b *testing.B) {
-	b.ReportAllocs()
-	data := internaltest.StaticPanicwebOutput()
-	opts := defaultOpts()
-	b.ResetTimer()
-	for range b.N {
-		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
-		if !errors.Is(err, io.EOF) {
-			b.Fatal(err)
+		b.StopTimer()
+		if !bytes.Equal(prefix.Bytes(), buf) {
+			b.Fatal("unexpected prefix")
 		}
-		if s == nil {
-			b.Fatal("missing context")
+		if len(suffix) != 0 {
+			b.Fatal("unexpected suffix")
 		}
-	}
-}
-
-func BenchmarkScanSnapshot_Passthru(b *testing.B) {
-	b.ReportAllocs()
-	buf := make([]byte, b.N)
-	for i := range buf {
-		buf[i] = 'i'
-		if i%16 == 0 {
-			buf[i] = '\n'
-		}
-	}
-	prefix := bytes.Buffer{}
-	prefix.Grow(len(buf))
-	r := bytes.NewReader(buf)
-	opts := defaultOpts()
-	b.ResetTimer()
-	s, suffix, err := ScanSnapshot(r, &prefix, opts)
-	if !errors.Is(err, io.EOF) {
-		b.Fatal(err)
-	}
-	if s != nil {
-		b.Fatalf("unexpected %v", s)
-	}
-	b.StopTimer()
-	if !bytes.Equal(prefix.Bytes(), buf) {
-		b.Fatal("unexpected prefix")
-	}
-	if len(suffix) != 0 {
-		b.Fatal("unexpected suffix")
-	}
+	})
 }
 
 //

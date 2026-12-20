@@ -94,19 +94,16 @@ func TestCall(t *testing.T) {
 	t.Parallel()
 	t.Run("augment", func(t *testing.T) {
 		t.Parallel()
+		dir := t.TempDir()
 		for i, line := range augmentCases() {
-			t.Run(fmt.Sprintf("%d/%s", i, line.sig), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d/%s", i, line.src), func(t *testing.T) {
 				t.Parallel()
-				f, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+line.sig+" {}", 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				decl, ok := f.Decls[0].(*ast.FuncDecl)
+				r, sig, ok := parseSignature(dir, line.src)
 				if !ok {
 					t.Fatal("expected function declaration")
 				}
 				call := Call{Args: Args{Values: line.args}}
-				call.augment(declFields(decl))
+				call.augment(r, sig)
 				if diff := cmp.Diff(line.want, call.Args.Processed); diff != "" {
 					t.Fatalf("decoded arguments (-want +got):\n%s", diff)
 				}
@@ -116,20 +113,16 @@ func TestCall(t *testing.T) {
 }
 
 // FuzzCall checks that Call.augment returns and decodes each trace value to one
-// non-empty string, for any signature and argument tree.
+// non-empty string, for any declarations and argument tree.
 func FuzzCall(f *testing.F) {
 	for _, line := range augmentCases() {
 		var tree fuzzTree
 		tree.encode(&Args{Values: line.args})
-		f.Add(line.sig, []byte(tree))
+		f.Add(line.src, []byte(tree))
 	}
-	f.Fuzz(func(t *testing.T, sig string, b []byte) {
-		file, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+sig+" {}", parser.SkipObjectResolution)
-		if err != nil {
-			// Not a Go function declaration.
-			return
-		}
-		decl, ok := file.Decls[0].(*ast.FuncDecl)
+	dir := f.TempDir()
+	f.Fuzz(func(t *testing.T, src string, b []byte) {
+		r, sig, ok := parseSignature(dir, src)
 		if !ok {
 			return
 		}
@@ -139,7 +132,7 @@ func FuzzCall(f *testing.F) {
 		want := tree.decode()
 		done := make(chan struct{})
 		go func() {
-			call.augment(declFields(decl))
+			call.augment(r, sig)
 			close(done)
 		}()
 		select {
@@ -460,6 +453,23 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// parseSignature parses the declarations src of package main as a file of
+// directory dir, and returns the signature of its first function.
+func parseSignature(dir, src string) (*cacheAST, *signature, bool) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, dir+"/args.go", "package main; "+src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, nil, false
+	}
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok {
+			sig := newParsedFile(fset, f).declSignature(fn)
+			return newCacheAST("", nil, nil), &sig, true
+		}
+	}
+	return nil, nil, false
+}
+
 func newFunc(s string) Func {
 	f := Func{}
 	if s != "" {
@@ -474,6 +484,15 @@ func newCall(f string, a Args, s string, l int) Call {
 	c := Call{Func: newFunc(f), Args: a}
 	c.init(s, l)
 	return c
+}
+
+// ptr64 returns the argument v as parsed on a 64-bit host, or as parsed on a
+// 32-bit host, where v is above the pointer range.
+func ptr64(v uint64) Arg {
+	if strconv.IntSize == 32 {
+		return Arg{Value: v}
+	}
+	return Arg{Value: v, IsPtr: true}
 }
 
 func newCallLocal(f string, a Args, s string, l int) Call {
@@ -649,120 +668,126 @@ func getSignature() *Signature {
 	}
 }
 
-// augmentCase is a signature, the trace values of a call to it and their
-// decoding.
+// augmentCase is the declarations of package main, the trace values of a call
+// to its first function and their decoding.
 type augmentCase struct {
-	sig  string
+	src  string
 	args []Arg
 	want []string
 }
 
 // augmentCases covers signed stack words, unused high bits of narrow values,
-// receivers, variadics, composite and generic type names, nested and elided
-// aggregates, and traces that do not match the source. It also seeds FuzzCall.
+// receivers, variadics, composite and generic type names, values decoded
+// through type declarations, nested and elided aggregates, and traces that do
+// not match the source. It also seeds FuzzCall.
 func augmentCases() []augmentCase {
 	wantInt := "1311768467015204864"
 	if strconv.IntSize == 32 {
 		wantInt = "-2147483648"
 	}
+	w := func(v uint64) Arg { return Arg{Value: v} }
+	agg := func(v ...Arg) Arg { return Arg{IsAggregate: true, Fields: Args{Values: v}} }
 	return []augmentCase{
-		{"f(v int)", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-		{"f(v int16)", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
-		{"f(v int16)", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
-		{"f(v int32)", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
-		{"f(v int32)", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
-		{"f(v int64)", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
-		{"f(v int64)", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
-		{"f(v int64)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-		{"f(v float32)", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
-		{"f(v float32)", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
+		{"func f(v int) {}", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
+		{"func f(v int8) {}", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
+		{"func f(v int8) {}", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
+		{"func f(v int8) {}", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"func f(v int16) {}", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
+		{"func f(v int16) {}", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
+		{"func f(v int32) {}", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
+		{"func f(v int32) {}", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
+		{"func f(v int64) {}", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
+		{"func f(v int64) {}", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
+		{"func f(v int64) {}", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"func f(v float32) {}", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
+		{"func f(v float32) {}", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
 		{
-			"f(b byte, r rune, p uintptr, n int)",
+			"func f(b byte, r rune, p uintptr, n int) {}",
 			[]Arg{{Value: 7}, {Value: 0x12345678ffffffff}, {Value: 8}, {Value: 42}},
 			[]string{"7", "-1", "8", "42"},
 		},
-		{"f(a, b int8)", []Arg{{Value: 1}, {Value: 0xff}}, []string{"1", "-1"}},
+		{"func f(a, b int8) {}", []Arg{{Value: 1}, {Value: 0xff}}, []string{"1", "-1"}},
 		{
-			"f(b int8, s ...struct{})",
+			"func f(b int8, s ...struct{}) {}",
 			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}}}},
 			[]string{"7", "[]struct{}(0x1234 len=2 cap=2)"},
 		},
-		{"f(v ...int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{}, {}, {}}}}}, []string{"[]int(0x0 len=0 cap=0)"}},
+		{"func f(v ...int) {}", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{}, {}, {}}}}}, []string{"[]int(0x0 len=0 cap=0)"}},
 		{
-			"f[T any](v T, s []T)",
+			"func f[T any](v T, s []T) {}",
 			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}, {Value: 3}}}}},
 			[]string{"T(0x7)", "[]T(0x1 len=2 cap=3)"},
 		},
 		// A receiver that is not an aggregate is one word.
-		{"(i I) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
-		{"(p *T) f(b bool)", []Arg{{Value: 0xc000010000}, {Value: 1}}, []string{"*T(0xc000010000)", "true"}},
+		{"func (i I) f(n int) {}", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		{"func (p *T) f(b bool) {}", []Arg{{Value: 0xc000010000}, {Value: 1}}, []string{"*T(0xc000010000)", "true"}},
 		{
-			"(m M) f(s string, n int)",
+			"func (m M) f(s string, n int) {}",
 			[]Arg{{}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}}, {Value: 42}},
 			[]string{"M(0x0)", "string(0x1234, len=3)", "42"},
 		},
-		{"(s S) f()", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}}, []string{"S{0x1, 0x2}"}},
+		{"func (s S) f() {}", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}}, []string{"S{0x1, 0x2}"}},
 		// A value of a named type that is not an aggregate is one word.
-		{"f(i I, n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		{"func f(i I, n int) {}", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
 		// Composite types are named at any depth.
 		{
-			"f(a [1][1]int, m map[string][]int, p *[]T)",
+			"func f(a [1][1]int, m map[string][]int, p *[]T) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}}}}}, {Value: 1}, {Value: 2}},
-			[]string{"[1][1]int{0x7}", "map[string][]int(0x1)", "*[]T(0x2)"},
+			[]string{"[1][1]int{[1]int{7}}", "map[string][]int(0x1)", "*[]T(0x2)"},
 		},
 		{
-			"f(r <-chan int, s chan<- int, c chan (<-chan int), d chan<- <-chan int)",
+			"func f(r <-chan int, s chan<- int, c chan (<-chan int), d chan<- <-chan int) {}",
 			[]Arg{{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}},
 			[]string{"<-chan int(0x1)", "chan<- int(0x2)", "chan (<-chan int)(0x3)", "chan<- <-chan int(0x4)"},
 		},
 		{
-			"f(s ...[]int)",
+			"func f(s ...[]int) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}, {Value: 3}}}}},
 			[]string{"[][]int(0x1 len=2 cap=3)"},
 		},
-		{"(g G[T]) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"G[T](0x7)", "42"}},
-		{"(g *G[K, V]) f()", []Arg{{Value: 7}}, []string{"*G[K,V](0x7)"}},
+		// The runtime prints the instantiation dictionary in the receiver slot of a
+		// method of a generic type and of a generic method.
+		{"func (g G[T]) f(n int) {}", []Arg{{Value: 7}, {Value: 42}}, []string{"dict=0x7", "42"}},
+		{"func (g *G[K, V]) f() {}", []Arg{{Value: 7}}, []string{"dict=0x7"}},
+		{"type S struct{ n int }; func (s S) f[T any]() {}", []Arg{{Value: 7}}, []string{"dict=0x7"}},
 		{
-			"f(l List[int], m Map[string, []T], q pkg.List[pkg.T])",
+			"func f(l List[int], m Map[string, []T], q pkg.List[pkg.T]) {}",
 			[]Arg{{Value: 1}, {Value: 2}, {Value: 3}},
 			[]string{"List[int](0x1)", "Map[string,[]T](0x2)", "List[T](0x3)"},
 		},
-		{"f(n (int), p *(T))", []Arg{{Value: 42}, {Value: 1}}, []string{"42", "*T(0x1)"}},
+		{"func f(n (int), p *(T)) {}", []Arg{{Value: 42}, {Value: 1}}, []string{"42", "*T(0x1)"}},
 		{
-			"f(a [N]int, b [2*N]int, c [len(x)-1]int, d [pkg.N]int)",
+			"func f(a [N]int, b [2*N]int, c [len(x)-1]int, d [pkg.N]int) {}",
 			[]Arg{{IsAggregate: true}, {IsAggregate: true}, {IsAggregate: true}, {IsAggregate: true}},
 			[]string{"[N]int{}", "[2 * N]int{}", "[len(x) - 1]int{}", "[pkg.N]int{}"},
 		},
 		{
-			"f(e interface{ Error() string }, a any, fn func(int) string)",
+			"func f(e interface{ Error() string }, a any, fn func(int) string) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 3}, {Value: 4}}}}, {Value: 5}},
 			[]string{"interface{...}{0x1, 0x2}", "any{0x3, 0x4}", "func(0x5)"},
 		},
-		// Nested aggregates are flattened.
+		// Fields of an anonymous struct decode by their own types.
 		{
-			"f(s struct{ A struct{ B, C int }; D int }, n int)",
+			"func f(s struct{ A struct{ B, C int }; D int }, n int) {}",
 			[]Arg{
 				{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}, {Value: 3}}}},
 				{Value: 42},
 			},
-			[]string{"struct{...}{0x1, 0x2, 0x3}", "42"},
+			[]string{"struct{...}{struct{...}{1, 2}, 3}", "42"},
 		},
 		// The runtime stops printing after 10 words.
 		{
-			"f(s string)",
+			"func f(s string) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}}, Elided: true}}},
 			[]string{"string{0x1234, ...}"},
 		},
 		{
-			"f(s struct{ N int }, e struct{})",
+			"func f(s struct{ N int }, e struct{}) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
 			[]string{"struct{...}{...}"},
 		},
 		{
-			"f(a [2]string)",
+			"func f(a [2]string) {}",
 			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{
 				{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}},
 				{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x5678}}, Elided: true}},
@@ -771,13 +796,103 @@ func augmentCases() []augmentCase {
 		},
 		// The runtime prints _ for a word at a frame offset too large.
 		{
-			"f(s string, n int)",
-			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {IsOffsetTooLarge: true}}}}, {IsOffsetTooLarge: true}},
-			[]string{"string(0x1234, len=_)", "_"},
+			"type I int; func f(s string, n int, i I, p *I, e error, l []int) {}",
+			[]Arg{
+				{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {IsOffsetTooLarge: true}}}},
+				{IsOffsetTooLarge: true},
+				{IsOffsetTooLarge: true},
+				{IsOffsetTooLarge: true},
+				agg(Arg{IsOffsetTooLarge: true}, w(0)),
+				agg(w(0x1234), w(2), Arg{IsOffsetTooLarge: true}),
+			},
+			[]string{"string(0x1234, len=_)", "_", "I(_)", "*I(_)", "error{_, 0x0}", "[]int(0x1234 len=2 cap=_)"},
+		},
+		// Named types decode through their declaration.
+		{"type I int; func f(i I, n int) {}", []Arg{{Value: 7}, {Value: 42}}, []string{"I(7)", "42"}},
+		{
+			"type B bool; type F float64; type G float32; type A = I; type I int8; func f(b B, f F, g G, a A) {}",
+			[]Arg{{Value: 1}, {Value: 0x3ff8000000000000}, {Value: 0x40200000}, {Value: 0xff}},
+			[]string{"B(true)", "F(1.5)", "G(2.5)", "A(-1)"},
+		},
+		{
+			"type S string; type L []int; type P *S; func f(s S, l L, p P, q *S) {}",
+			[]Arg{agg(w(0x1234), w(3)), agg(w(0x5678), w(2), w(3)), w(0x9abc), w(0)},
+			[]string{"S(0x1234, len=3)", "L(0x5678 len=2 cap=3)", "P(0x9abc)", "*S(0x0)"},
+		},
+		{
+			"type C complex128; func f(a complex128, b complex64, c C) {}",
+			[]Arg{
+				agg(w(0x3ff0000000000000), w(0x4000000000000000)),
+				agg(w(0x40400000), w(0xc0800000)),
+				agg(w(0), w(0x8000000000000000)),
+			},
+			[]string{"complex128(1+2i)", "complex64(3-4i)", "C(0-0i)"},
+		},
+		{
+			"type M struct { N int; OK bool; S string; F float64 }; func f(m M) {}",
+			[]Arg{agg(w(42), w(1), agg(w(0x1234), w(3)), w(0x3ff8000000000000))},
+			[]string{"M{42, true, string(0x1234, len=3), 1.5}"},
+		},
+		{
+			`type In struct{ A, B int }
+			type Out struct { In; P *In; x, _ int8 }
+			func f(o Out, a [2]In, b [0]In, c [1]Out) {}`,
+			[]Arg{
+				agg(agg(w(1), w(2)), w(0x1234), w(0xfd), w(0)),
+				agg(agg(w(1), w(2)), agg(w(3), w(4))),
+				agg(),
+				agg(agg(agg(w(5), w(6)), w(0), w(7), w(8))),
+			},
+			[]string{
+				"Out{In{1, 2}, *In(0x1234), -3, 0}",
+				"[2]In{In{1, 2}, In{3, 4}}",
+				"[0]In{}",
+				"[1]Out{Out{In{5, 6}, *In(0x0), 7, 8}}",
+			},
+		},
+		{
+			"type E interface{ M() }; func f(a error, b any, c E, d interface{ N() }) {}",
+			[]Arg{agg(w(0), w(0)), agg(w(0x1234), w(0x5678)), agg(w(0), w(0)), agg(w(1), w(2))},
+			[]string{"error(nil)", "any{0x1234, 0x5678}", "E(nil)", "interface{...}{0x1, 0x2}"},
+		},
+		{
+			`import "unsafe"
+			func f(p unsafe.Pointer, m map[int]int, c chan int, fn func()) {}`,
+			[]Arg{w(0x1234), w(0), w(0x5678), w(0x9abc)},
+			[]string{"Pointer(0x1234)", "map[int]int(0x0)", "chan int(0x5678)", "func(0x9abc)"},
+		},
+		// A declaration in the file shadows a predeclared type.
+		{"type int string; func f(n int) {}", []Arg{agg(w(0x1234), w(3))}, []string{"int(0x1234, len=3)"}},
+		// Type parameters are not resolved: a value of a type parameter keeps its
+		// raw words, a pointer or slice of it decodes.
+		{
+			"type G[E any] struct{ p *E; e E }; type L[E any] struct{ p *E }; func f[T any](g G[int], l L[T], v T, s []T) {}",
+			[]Arg{agg(w(0x1234), w(7)), agg(w(0x1234)), w(7), agg(w(1), w(2), w(3))},
+			[]string{"G[int]{0x1234, 0x7}", "L[T]{*E(0x1234)}", "T(0x7)", "[]T(0x1 len=2 cap=3)"},
+		},
+		// A layout that does not match the declaration keeps the raw words.
+		{
+			"type M struct{ a, b int }; type C B; type B C; func f(a M, b M, c [2]int, d C, e M, z complex128) {}",
+			[]Arg{
+				agg(w(1), w(2), w(3)),
+				agg(w(1)),
+				agg(w(1), w(2), w(3)),
+				w(7),
+				{IsAggregate: true, Fields: Args{Values: []Arg{w(1)}, Elided: true}},
+				agg(w(0x1234), Arg{IsOffsetTooLarge: true}),
+			},
+			[]string{"M{0x1, 0x2, 0x3}", "M{0x1}", "[2]int{0x1, 0x2, 0x3}", "C(0x7)", "M{0x1, ...}", "complex128{0x1234, _}"},
+		},
+		// A type of another package that cannot be located.
+		{
+			`import "example.com/p"
+			func f(d p.D, s p.S) {}`,
+			[]Arg{w(7), agg(w(1), w(2))},
+			[]string{"D(0x7)", "S{0x1, 0x2}"},
 		},
 		// The source does not match the trace.
-		{"f(n int)", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
-		{"f(n int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"int{0x2a}"}},
+		{"func f(n int) {}", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
+		{"func f(n int) {}", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"int{0x2a}"}},
 	}
 }
 
