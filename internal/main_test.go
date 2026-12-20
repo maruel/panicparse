@@ -29,8 +29,35 @@ func TestProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	simple := string(internaltest.PanicOutputs()["simple"])
+	// Captured from go1.27.5 with GODEBUG=tracebackancestors=2.
+	ancestors := strings.Join([]string{
+		"panic: boom",
+		"",
+		"goroutine 9 [running]:",
+		"main.c()",
+		"\t/gopath/src/probe/main.go:21 +0x2b",
+		"created by main.b in goroutine 8",
+		"\t/gopath/src/probe/main.go:25 +0x1a",
+		"[originating from goroutine 8]:",
+		"main.b(...)",
+		"\t/gopath/src/probe/main.go:26 +0x1a",
+		"created by main.a",
+		"\t/gopath/src/probe/main.go:30 +0x1a",
+		"[originating from goroutine 7]:",
+		"main.a(...)",
+		"\t/gopath/src/probe/main.go:31 +0x1a",
+		"created by main.main",
+		"\t/gopath/src/probe/main.go:44 +0xc5",
+		"",
+		"goroutine 1 [select (no cases)]:",
+		"main.main()",
+		"\t/gopath/src/probe/main.go:45 +0xca",
+		"",
+	}, "\n")
 	data := []struct {
 		name    string
+		in      string
 		palette *Palette
 		simil   stack.Similarity
 		path    pathFormat
@@ -40,6 +67,7 @@ func TestProcess(t *testing.T) {
 	}{
 		{
 			name:    "BasePath",
+			in:      simple,
 			palette: testPalette,
 			simil:   stack.AnyPointer,
 			path:    basePath,
@@ -47,6 +75,7 @@ func TestProcess(t *testing.T) {
 		},
 		{
 			name:    "FullPath",
+			in:      simple,
 			palette: testPalette,
 			simil:   stack.AnyValue,
 			path:    fullPath,
@@ -55,6 +84,7 @@ func TestProcess(t *testing.T) {
 		},
 		{
 			name:    "NoColor",
+			in:      simple,
 			palette: &Palette{},
 			simil:   stack.AnyValue,
 			path:    basePath,
@@ -62,6 +92,7 @@ func TestProcess(t *testing.T) {
 		},
 		{
 			name:    "Match",
+			in:      simple,
 			palette: testPalette,
 			simil:   stack.AnyValue,
 			path:    basePath,
@@ -70,18 +101,37 @@ func TestProcess(t *testing.T) {
 		},
 		{
 			name:    "Filter",
+			in:      simple,
 			palette: testPalette,
 			simil:   stack.AnyValue,
 			path:    basePath,
 			filter:  regexp.MustCompile(`notpresent`),
 			want:    "GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain Fmain.go:76 GmainR()A\n\n",
 		},
+		{
+			name:    "Ancestors",
+			in:      ancestors,
+			palette: &Palette{},
+			simil:   stack.AnyPointer,
+			path:    basePath,
+			want: "panic: boom\n\n" +
+				"1: running [Created by main.b in goroutine 8 @ main.go:25]\n" +
+				"    main main.go:21 c()\n" +
+				"  Originating from goroutine 8 [Created by main.a @ main.go:30]\n" +
+				"    main main.go:26 b(...)\n" +
+				"  Originating from goroutine 7 [Created by main.main @ main.go:44]\n" +
+				"    main main.go:31 a(...)\n" +
+				"\n" +
+				"1: select (no cases)\n" +
+				"    main main.go:45 main()\n" +
+				"\n",
+		},
 	}
 	for i, line := range data {
 		t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
 			t.Parallel()
 			out := bytes.Buffer{}
-			r := bytes.NewReader(internaltest.PanicOutputs()["simple"])
+			r := strings.NewReader(line.in)
 			if err := process(r, &out, line.palette, line.simil, line.path, false, true, "", line.filter, line.match); err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +164,7 @@ func TestProcessTwoSnapshots(t *testing.T) {
 		"panic: 42\n\n" +
 		"1: running\n" +
 		"    main main.go:95  panicint(0x2a)\n" +
-		"    main main.go:388 init.func9()\n" +
+		"    main main.go:405 init.func9()\n" +
 		"    main main.go:78  main()\n\n" +
 		"Yo\n")
 	compareString(t, want, out.String())

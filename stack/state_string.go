@@ -16,22 +16,23 @@ func _() {
 	_ = x[gotCreated-5]
 	_ = x[gotFileFunc-6]
 	_ = x[gotFileCreated-7]
-	_ = x[gotUnavail-8]
-	_ = x[gotRaceHeader1-9]
-	_ = x[gotRaceHeader2-10]
-	_ = x[gotRaceOperationHeader-11]
-	_ = x[gotRaceOperationFunc-12]
-	_ = x[gotRaceOperationFile-13]
-	_ = x[betweenRaceOperations-14]
-	_ = x[gotRaceGoroutineHeader-15]
-	_ = x[gotRaceGoroutineFunc-16]
-	_ = x[gotRaceGoroutineFile-17]
-	_ = x[betweenRaceGoroutines-18]
+	_ = x[gotAncestorElided-8]
+	_ = x[gotUnavail-9]
+	_ = x[gotRaceHeader1-10]
+	_ = x[gotRaceHeader2-11]
+	_ = x[gotRaceOperationHeader-12]
+	_ = x[gotRaceOperationFunc-13]
+	_ = x[gotRaceOperationFile-14]
+	_ = x[betweenRaceOperations-15]
+	_ = x[gotRaceGoroutineHeader-16]
+	_ = x[gotRaceGoroutineFunc-17]
+	_ = x[gotRaceGoroutineFile-18]
+	_ = x[betweenRaceGoroutines-19]
 }
 
-const _state_name = "lookingdonebetweenRoutinegotRoutineHeadergotFuncgotCreatedgotFileFuncgotFileCreatedgotUnavailgotRaceHeader1gotRaceHeader2gotRaceOperationHeadergotRaceOperationFuncgotRaceOperationFilebetweenRaceOperationsgotRaceGoroutineHeadergotRaceGoroutineFuncgotRaceGoroutineFilebetweenRaceGoroutines"
+const _state_name = "lookingdonebetweenRoutinegotRoutineHeadergotFuncgotCreatedgotFileFuncgotFileCreatedgotAncestorElidedgotUnavailgotRaceHeader1gotRaceHeader2gotRaceOperationHeadergotRaceOperationFuncgotRaceOperationFilebetweenRaceOperationsgotRaceGoroutineHeadergotRaceGoroutineFuncgotRaceGoroutineFilebetweenRaceGoroutines"
 
-var _state_index = [...]uint16{0, 7, 11, 25, 41, 48, 58, 69, 83, 93, 107, 121, 143, 163, 183, 204, 226, 246, 266, 287}
+var _state_index = [...]uint16{0, 7, 11, 25, 41, 48, 58, 69, 83, 100, 110, 124, 138, 160, 180, 200, 221, 243, 263, 283, 304}
 
 func (i state) String() string {
 	idx := int(i) - 0

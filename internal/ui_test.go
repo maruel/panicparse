@@ -63,6 +63,20 @@ func TestCalcBucketsLengths(t *testing.T) {
 	compareInt(t, len("baz.go:123"), srcLen)
 	compareString(t, "main", a.Buckets[0].Stack.Calls[0].Func.ImportPath)
 	compareInt(t, len("main"), pkgLen)
+
+	// Ancestor frames share the columns.
+	a.Buckets[0].Ancestors = []stack.Ancestor{
+		{
+			Stack: stack.Stack{
+				Calls: []stack.Call{
+					newCallLocal("foo/barbaz.spawn", stack.Args{Elided: true}, "/home/user/go/src/foo/barbaz/spawn.go", 1234),
+				},
+			},
+		},
+	}
+	srcLen, pkgLen = calcBucketsLengths(&a, basePath)
+	compareInt(t, len("spawn.go:1234"), srcLen)
+	compareInt(t, len("barbaz"), pkgLen)
 }
 
 func TestBucketHeader(t *testing.T) {
@@ -104,6 +118,46 @@ func TestBucketHeader(t *testing.T) {
 	compareString(t, "C0: b0rked [6 minutes] [locked]A\n", testPalette.BucketHeader(&b, basePath, false))
 }
 
+func TestPalette(t *testing.T) {
+	t.Parallel()
+	t.Run("BucketAncestors", func(t *testing.T) {
+		t.Parallel()
+		const p = "/home/user/go/src/github.com/foo/bar/baz.go"
+		b := stack.Bucket{
+			Ancestors: []stack.Ancestor{
+				{
+					Stack: stack.Stack{
+						Calls: []stack.Call{
+							newCallLocal("main.spawn", stack.Args{Elided: true}, p, 31),
+							newCallLocal("main.run", stack.Args{Elided: true}, p, 206),
+						},
+						Elided: true,
+					},
+					CreatedBy: stack.Stack{
+						Calls: []stack.Call{newCallLocal("main.mainImpl", stack.Args{}, p, 74)},
+					},
+				},
+				{
+					Stack: stack.Stack{
+						Calls: []stack.Call{newCallLocal("main.mainImpl", stack.Args{Elided: true}, p, 75)},
+					},
+				},
+			},
+			CreatorIDs:         []int{7, 8},
+			AncestorCreatorIDs: [][]int{{1}},
+		}
+		want := "" +
+			"D  Originating from 2 goroutines [Created by main.mainImpl @ baz.go:74]A\n" +
+			"    Emain Fbaz.go:31  GspawnR(...)A\n" +
+			"    Emain Fbaz.go:206 GrunR(...)A\n" +
+			"    (...)\n" +
+			"D  Originating from goroutine 1A\n" +
+			"    Emain Fbaz.go:75  GmainImplR(...)A\n"
+		compareString(t, want, testPalette.BucketAncestors(&b, len("baz.go:206"), len("main"), basePath))
+		compareString(t, "", testPalette.BucketAncestors(&stack.Bucket{}, 0, 0, basePath))
+	})
+}
+
 func TestGoroutineHeader(t *testing.T) {
 	t.Parallel()
 	g := stack.Goroutine{
@@ -131,55 +185,52 @@ func TestStackLines(t *testing.T) {
 	asm := newCallLocal("runtime.asmcgocall", stack.Args{}, "/goroot/src/runtime/asm_amd64.s", 970)
 	asm.Func = stack.Func{Complete: "runtime.asmcgocall", Name: "runtime.asmcgocall"}
 	asm.PC = 0x47e043
-	s := &stack.Signature{
-		State: "idle",
-		Stack: stack.Stack{
-			Calls: []stack.Call{
-				{PC: 0x485981},
-				{Func: stack.Func{Complete: "clock_nanosleep", Name: "clock_nanosleep"}, PC: 0x703ac533bb79},
-				asm,
-				newCallLocal(
-					"runtime.Epollwait",
-					stack.Args{
-						Values: []stack.Arg{
-							{Value: 4},
-							{Value: 0x7fff671c7118},
-							{Value: 0xffffffff00000080},
-							{},
-							{Value: 0xffffffff0028c1be},
-							{},
-							{},
-							{},
-							{},
-							{},
-						},
-						Elided: true,
+	s := &stack.Stack{
+		Calls: []stack.Call{
+			{PC: 0x485981},
+			{Func: stack.Func{Complete: "clock_nanosleep", Name: "clock_nanosleep"}, PC: 0x703ac533bb79},
+			asm,
+			newCallLocal(
+				"runtime.Epollwait",
+				stack.Args{
+					Values: []stack.Arg{
+						{Value: 4},
+						{Value: 0x7fff671c7118},
+						{Value: 0xffffffff00000080},
+						{},
+						{Value: 0xffffffff0028c1be},
+						{},
+						{},
+						{},
+						{},
+						{},
 					},
-					"/goroot/src/runtime/sys_linux_amd64.s",
-					400),
-				newCallLocal(
-					"runtime.netpoll",
-					stack.Args{Values: []stack.Arg{{Value: 0x901b01}, {}}},
-					"/goroot/src/runtime/netpoll_epoll.go",
-					68),
-				newCallLocal(
-					"main.Main",
-					stack.Args{Values: []stack.Arg{{Value: 0xc208012000}}},
-					"/home/user/go/src/main.go",
-					1472),
-				newCallLocal(
-					"foo.OtherExported",
-					stack.Args{},
-					"/home/user/go/src/foo/bar.go",
-					1575),
-				newCallLocal(
-					"foo.otherPrivate",
-					stack.Args{},
-					"/home/user/go/src/foo/bar.go",
-					10),
-			},
-			Elided: true,
+					Elided: true,
+				},
+				"/goroot/src/runtime/sys_linux_amd64.s",
+				400),
+			newCallLocal(
+				"runtime.netpoll",
+				stack.Args{Values: []stack.Arg{{Value: 0x901b01}, {}}},
+				"/goroot/src/runtime/netpoll_epoll.go",
+				68),
+			newCallLocal(
+				"main.Main",
+				stack.Args{Values: []stack.Arg{{Value: 0xc208012000}}},
+				"/home/user/go/src/main.go",
+				1472),
+			newCallLocal(
+				"foo.OtherExported",
+				stack.Args{},
+				"/home/user/go/src/foo/bar.go",
+				1575),
+			newCallLocal(
+				"foo.otherPrivate",
+				stack.Args{},
+				"/home/user/go/src/foo/bar.go",
+				10),
 		},
+		Elided: true,
 	}
 	// When printing, it prints the remote path, not the transposed local path.
 	want := "" +

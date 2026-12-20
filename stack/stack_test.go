@@ -368,6 +368,20 @@ func TestSignature(t *testing.T) {
 		if s1.equal(s2) {
 			t.Fatal("inequal")
 		}
+		s1.Ancestors = getAncestors()
+		s2 = getSignature()
+		s2.Ancestors = getAncestors()
+		if !s1.equal(s2) {
+			t.Fatal("equal ancestors")
+		}
+		s2.Ancestors[0].Stack.Calls[0].Line++
+		if s1.equal(s2) {
+			t.Fatal("inequal ancestor stack")
+		}
+		s2.Ancestors = s2.Ancestors[:1]
+		if s1.equal(s2) {
+			t.Fatal("inequal ancestors")
+		}
 	})
 	t.Run("Similar", func(t *testing.T) {
 		t.Parallel()
@@ -379,6 +393,16 @@ func TestSignature(t *testing.T) {
 		s2.State = "foo"
 		if s1.similar(s2, ExactFlags) {
 			t.Fatal("inequal")
+		}
+		s1.Ancestors = getAncestors()
+		s2 = getSignature()
+		s2.Ancestors = getAncestors()
+		if !s1.similar(s2, AnyValue) {
+			t.Fatal("similar ancestors")
+		}
+		s2.Ancestors[0].CreatedBy.Calls[0].Line++
+		if s1.similar(s2, AnyValue) {
+			t.Fatal("dissimilar ancestor creator")
 		}
 	})
 	t.Run("Less", func(t *testing.T) {
@@ -670,6 +694,26 @@ func getSignature() *Signature {
 					RemoteSrcPath: "/gopath/src/foo/bar.go",
 					Line:          72,
 				},
+			},
+		},
+	}
+}
+
+// getAncestors returns the ancestors of a goroutine created by goroutine 8
+// that goroutine 1 created.
+func getAncestors() []Ancestor {
+	return []Ancestor{
+		{
+			Stack: Stack{
+				Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+			},
+			CreatedBy: Stack{
+				Calls: []Call{newCall("main.a", Args{}, "/gopath/src/probe/main.go", 30)},
+			},
+		},
+		{
+			Stack: Stack{
+				Calls: []Call{newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 45)},
 			},
 		},
 	}

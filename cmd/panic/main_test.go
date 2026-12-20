@@ -29,9 +29,10 @@ func TestMain(t *testing.T) {
 			l.f()
 			continue
 		}
-		if name == "goroutine_1" || name == "asleep" {
+		if name == "goroutine_1" || name == "asleep" || name == "goroutine_ancestors" {
 			// goroutine_1 panics in a separate goroutine, so it's tricky to catch.
 			// asleep will just hang because there are other goroutine.
+			// goroutine_ancestors runs the test binary again and exits.
 			continue
 		}
 		if name == "race" {
@@ -56,8 +57,8 @@ func TestMain(t *testing.T) {
 	}
 }
 
-// TestRerunWithFastCrash verifies restart uses the executable rather than argv[0].
-func TestRerunWithFastCrash(t *testing.T) {
+// TestRerunWith verifies restart uses the executable rather than argv[0].
+func TestRerunWith(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("PANICPARSE_REEXEC_TEST") == "1" {
 		if os.Getenv("GORACE") == "log_path=stderr halt_on_error=1" {
@@ -65,14 +66,14 @@ func TestRerunWithFastCrash(t *testing.T) {
 			return
 		}
 		os.Args[0] = "missing-panicparse-executable"
-		rerunWithFastCrash()
+		rerunWith("GORACE", "log_path=stderr halt_on_error=1")
 		return
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRerunWithFastCrash$")
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRerunWith$")
 	cmd.Env = append(os.Environ(), "PANICPARSE_REEXEC_TEST=1", "GORACE=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

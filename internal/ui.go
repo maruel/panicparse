@@ -8,6 +8,7 @@ package internal
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,13 +45,13 @@ type Palette struct {
 }
 
 // StackLines prints one complete stack trace, without the header.
-func (p *Palette) StackLines(signature *stack.Signature, srcLen, pkgLen int, pf pathFormat) string {
+func (p *Palette) StackLines(s *stack.Stack, srcLen, pkgLen int, pf pathFormat) string {
 	// Populate indexed entries before optionally appending the elision marker.
-	out := make([]string, len(signature.Stack.Calls))
-	for i := range signature.Stack.Calls {
-		out[i] = p.callLine(&signature.Stack.Calls[i], srcLen, pkgLen, pf)
+	out := make([]string, len(s.Calls))
+	for i := range s.Calls {
+		out[i] = p.callLine(&s.Calls[i], srcLen, pkgLen, pf)
 	}
-	if signature.Stack.Elided {
+	if s.Elided {
 		//nolint:makezero // Existing entries were populated by index.
 		out = append(out, "    (...)")
 	}
@@ -71,7 +72,7 @@ func (p *Palette) GoroutineHeader(g *stack.Goroutine, pf pathFormat, multipleGor
 	if g.CreatorID != 0 {
 		creators = []int{g.CreatorID}
 	}
-	if c := pf.createdByString(&g.Signature, creators); c != "" {
+	if c := pf.createdByString(&g.CreatedBy, creators); c != "" {
 		extra += p.CreatedBy + " [Created by " + c + "]"
 	}
 	if g.RaceAddr != 0 {
@@ -98,7 +99,7 @@ func (p *Palette) BucketHeader(b *stack.Bucket, pf pathFormat, multipleBuckets b
 		extra += " [locked]"
 	}
 	extra += labelsString(b.Labels)
-	if c := pf.createdByString(&b.Signature, b.CreatorIDs); c != "" {
+	if c := pf.createdByString(&b.CreatedBy, b.CreatorIDs); c != "" {
 		extra += p.CreatedBy + " [Created by " + c + "]"
 	}
 	return fmt.Sprintf(
@@ -106,6 +107,25 @@ func (p *Palette) BucketHeader(b *stack.Bucket, pf pathFormat, multipleBuckets b
 		p.routineColor(b.First, multipleBuckets), len(b.IDs),
 		b.State, extra,
 		p.EOLReset)
+}
+
+// BucketAncestors prints the ancestors of a bucket, nearest first: a line
+// naming the goroutines of the ancestor and its creator, then its stack.
+func (p *Palette) BucketAncestors(b *stack.Bucket, srcLen, pkgLen int, pf pathFormat) string {
+	var out strings.Builder
+	ids := b.CreatorIDs
+	for i := range b.Ancestors {
+		a := &b.Ancestors[i]
+		out.WriteString(p.CreatedBy + "  Originating from " + goroutinesString(ids))
+		if c := pf.createdByString(&a.CreatedBy, nil); c != "" {
+			out.WriteString(" [Created by " + c + "]")
+		}
+		out.WriteString(p.EOLReset + "\n" + p.StackLines(&a.Stack, srcLen, pkgLen, pf))
+		if i < len(b.AncestorCreatorIDs) {
+			ids = b.AncestorCreatorIDs[i]
+		}
+	}
+	return out.String()
 }
 
 // functionColor returns the color to be used for the function name based on
@@ -210,22 +230,26 @@ func (pf pathFormat) formatCall(c *stack.Call) string {
 	}
 }
 
-// createdByString names the creator call and the creating goroutine, or their
-// count when there are several.
-func (pf pathFormat) createdByString(s *stack.Signature, creators []int) string {
-	if len(s.CreatedBy.Calls) == 0 {
+// createdByString names the creator call and the creating goroutines, if
+// any.
+func (pf pathFormat) createdByString(createdBy *stack.Stack, creators []int) string {
+	if len(createdBy.Calls) == 0 {
 		return ""
 	}
-	c := &s.CreatedBy.Calls[0]
+	c := &createdBy.Calls[0]
 	in := ""
-	switch len(creators) {
-	case 0:
-	case 1:
-		in = " in goroutine " + strconv.Itoa(creators[0])
-	default:
-		in = " in " + strconv.Itoa(len(creators)) + " goroutines"
+	if len(creators) != 0 {
+		in = " in " + goroutinesString(creators)
 	}
 	return c.Func.DirName + "." + c.Func.Name + in + " @ " + pf.formatCall(c)
+}
+
+// goroutinesString names a goroutine, or the count of several.
+func goroutinesString(ids []int) string {
+	if len(ids) == 1 {
+		return "goroutine " + strconv.Itoa(ids[0])
+	}
+	return strconv.Itoa(len(ids)) + " goroutines"
 }
 
 // maxLabelsLen is the maximum number of runes of a header's label set.
@@ -251,11 +275,15 @@ func labelsString(labels []stack.Label) string {
 // package names.
 func calcBucketsLengths(a *stack.Aggregated, pf pathFormat) (srcLen, pkgLen int) {
 	for _, e := range a.Buckets {
-		for i := range e.Stack.Calls {
-			if l := len(pf.formatCall(&e.Stack.Calls[i])); l > srcLen {
+		calls := e.Stack.Calls
+		for i := range e.Ancestors {
+			calls = slices.Concat(calls, e.Ancestors[i].Stack.Calls)
+		}
+		for i := range calls {
+			if l := len(pf.formatCall(&calls[i])); l > srcLen {
 				srcLen = l
 			}
-			if l := len(e.Stack.Calls[i].Func.DirName); l > pkgLen {
+			if l := len(calls[i].Func.DirName); l > pkgLen {
 				pkgLen = l
 			}
 		}

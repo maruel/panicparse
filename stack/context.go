@@ -240,10 +240,11 @@ func (s *Snapshot) IsRace() bool {
 // reorder at your choosing.
 func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 	type count struct {
-		ids      []int
-		creators []int
-		labels   []Label
-		first    bool
+		ids              []int
+		creators         []int
+		ancestorCreators [][]int
+		labels           []Label
+		first            bool
 	}
 	b := map[*Signature]*count{}
 	// O(n²). Fix eventually.
@@ -285,13 +286,24 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 		if routine.CreatorID != 0 {
 			c.creators = append(c.creators, routine.CreatorID)
 		}
+		// Similar signatures have as many ancestors.
+		if c.ancestorCreators == nil && routine.AncestorCreatorIDs != nil {
+			c.ancestorCreators = make([][]int, len(routine.AncestorCreatorIDs))
+		}
+		for i, id := range routine.AncestorCreatorIDs {
+			c.ancestorCreators[i] = append(c.ancestorCreators[i], id)
+		}
 		c.first = c.first || routine.First
 	}
 	bs := make([]*Bucket, 0, len(b))
 	for signature, c := range b {
 		slices.Sort(c.ids)
 		slices.Sort(c.creators)
-		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), Labels: c.labels, First: c.first})
+		for i, ids := range c.ancestorCreators {
+			slices.Sort(ids)
+			c.ancestorCreators[i] = slices.Compact(ids)
+		}
+		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), AncestorCreatorIDs: c.ancestorCreators, Labels: c.labels, First: c.first})
 	}
 	// Do reverse sort.
 	sort.SliceStable(bs, func(i, j int) bool {
@@ -306,7 +318,12 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 		if r.less(&l.Signature) {
 			return false
 		}
-		return len(r.IDs) > len(l.IDs)
+		if len(r.IDs) != len(l.IDs) {
+			return len(r.IDs) > len(l.IDs)
+		}
+		// Buckets that differ otherwise, e.g. by their creator or ancestors,
+		// follow their lowest goroutine ID; a goroutine is in one bucket.
+		return l.IDs[0] < r.IDs[0]
 	})
 	return &Aggregated{
 		Snapshot: s,
@@ -352,15 +369,15 @@ func (s *Snapshot) augment() error {
 	return err
 }
 
-// importDirs maps the import path of each package that a call executes to the
-// local directory of its sources, or "" when several directories have that
-// import path. The version of a module in the module cache is dropped:
-// "example.com/m@v1.2.0/sub" is "example.com/m/sub".
+// importDirs maps the import path of each package that a call of a goroutine
+// or of its ancestors executes to the local directory of its sources, or ""
+// when several directories have that import path. The version of a module in
+// the module cache is dropped: "example.com/m@v1.2.0/sub" is
+// "example.com/m/sub".
 func (s *Snapshot) importDirs() map[string]string {
 	dirs := map[string]string{}
 	for _, g := range s.Goroutines {
-		for i := range g.Stack.Calls {
-			c := &g.Stack.Calls[i]
+		for c := range g.frames() {
 			if c.LocalSrcPath == "" || c.ImportPath == "main" {
 				continue
 			}
@@ -396,7 +413,11 @@ func (s *Snapshot) findRoots() int {
 	if s.RemoteGOROOT == "" && s.LocalGOROOT != "" {
 	findStdlib:
 		for _, g := range s.Goroutines {
-			for _, calls := range [][]Call{g.Stack.Calls, g.CreatedBy.Calls} {
+			all := [][]Call{g.Stack.Calls, g.CreatedBy.Calls}
+			for i := range g.Ancestors {
+				all = append(all, g.Ancestors[i].Stack.Calls, g.Ancestors[i].CreatedBy.Calls)
+			}
+			for _, calls := range all {
 				for i := range calls {
 					c := &calls[i]
 					suffix := src + "/" + c.Func.ImportPath + "/" + c.SrcName
@@ -471,6 +492,8 @@ const pathSeparator = string(filepath.Separator)
 
 var (
 	lockedToThread = []byte("locked to thread")
+	// gotFileFunc. See printAncestorTraceback() in src/runtime/traceback.go.
+	additionalFramesElided = []byte("...additional frames elided...")
 	// gotFunc.
 	nonGoFunction = []byte("non-Go function")
 	// gotRaceHeader1, done.
@@ -547,6 +570,10 @@ var (
 	// " in goroutine N" when the creating goroutine ID is 0.
 	reCreated = regexp.MustCompile(`^created by (.+?)(?: in goroutine (\d+))?$`)
 
+	// gotFileFunc, gotFileCreated, gotAncestorElided
+	// See printAncestorTraceback() in src/runtime/traceback.go.
+	reAncestor = regexp.MustCompile(`^\[originating from goroutine (\d+)\]:$`)
+
 	// gotFunc, gotRaceOperationFunc, gotRaceGoroutineFunc.
 	reFunc = regexp.MustCompile(`^(.+)\((.*)\)$`)
 
@@ -596,31 +623,39 @@ const (
 	// from: looking
 	// to: gotUnavail, gotFunc, gotFileFunc
 	gotRoutineHeader
-	// Signature: "main.main()", "crashC"
+	// Signature: "main.main()", "crashC", "main.main(...)"
 	// A function line is held: a Go function when a reFile line follows, the
 	// name that a cgo symbolizer printed, or "non-Go function", when a reCFile
-	// line follows.
+	// line follows. In an ancestor, only a Go function with "(...)".
 	// from: gotRoutineHeader, gotFileFunc
 	// to: gotFileFunc, done
 	gotFunc
 	// Regexp: reCreated
 	// Signature: "created by main.init.func4"
 	// Goroutine creation line was found.
-	// from: gotFileFunc
+	// from: gotFileFunc, gotAncestorElided
 	// to: gotFileCreated
 	gotCreated
-	// Regexp: reFile, reCFile, reNonGo
-	// Signature: "\t/foo/bar/baz.go:116 +0x35"
-	// A frame is complete.
-	// from: gotRoutineHeader, gotFunc, gotFileFunc
-	// to: gotFunc, gotFileFunc, gotCreated, betweenRoutine, done
+	// Regexp: reFile, reCFile, reNonGo, reAncestor
+	// Signature: "\t/foo/bar/baz.go:116 +0x35", "[originating from goroutine 1]:"
+	// A frame is complete, or an ancestor starts.
+	// from: gotRoutineHeader, gotFunc, gotFileFunc, gotFileCreated,
+	// gotAncestorElided
+	// to: gotFunc, gotFileFunc, gotCreated, gotAncestorElided, betweenRoutine,
+	// done.
 	gotFileFunc
 	// Regexp: reFile
 	// Signature: "\t/foo/bar/baz.go:116 +0x35"
 	// File header was found.
 	// from: gotCreated
-	// to: betweenRoutine, done
+	// to: gotFileFunc, betweenRoutine, done
 	gotFileCreated
+	// Constant: additionalFramesElided
+	// Signature: "...additional frames elided..."
+	// The runtime filled the frames of an ancestor.
+	// from: gotFileFunc
+	// to: gotCreated, gotFileFunc, betweenRoutine, done
+	gotAncestorElided
 	// Regexp: reUnavail
 	// Signature: "goroutine running on other thread; stack unavailable"
 	// State when the goroutine stack is instead is reUnavail.
@@ -827,13 +862,15 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 			if ok, err := s.takeGoFunc(cur); !ok {
 				return false, err
 			}
-			if err := cur.Stack.Calls[len(cur.Stack.Calls)-1].initFile(m, trimmed); err != nil {
+			st, _ := cur.section()
+			if err := st.Calls[len(st.Calls)-1].initFile(m, trimmed); err != nil {
 				return false, err
 			}
 			s.state = gotFileFunc
 			return true, nil
 		}
-		if m := reCFile.FindSubmatch(trimmed); m != nil {
+		// The runtime prints no frame of code outside Go in an ancestor.
+		if m := reCFile.FindSubmatch(trimmed); m != nil && len(cur.Ancestors) == 0 {
 			c := Call{}
 			if name := s.heldName(); !bytes.Equal(name, nonGoFunction) {
 				n := string(name)
@@ -859,7 +896,8 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		return false, fmt.Errorf("expected a file after a function, got: %q", bytes.TrimSpace(trimmed))
 
 	case gotCreated:
-		if found, err := parseFile(&cur.CreatedBy.Calls[0], trimmed); err != nil {
+		_, createdBy := cur.section()
+		if found, err := parseFile(&createdBy.Calls[0], trimmed); err != nil {
 			return false, err
 		} else if !found {
 			return false, fmt.Errorf("expected a file after a created line, got: %q", trimmed)
@@ -872,7 +910,16 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 			s.state = gotCreated
 			return err == nil, err
 		}
-		if isFramesElidedLine(trimmed) {
+		if found, err := cur.parseAncestor(trimmed); found {
+			return err == nil, err
+		}
+		if len(cur.Ancestors) != 0 {
+			if bytes.Equal(trimmed, additionalFramesElided) {
+				cur.Ancestors[len(cur.Ancestors)-1].Stack.Elided = true
+				s.state = gotAncestorElided
+				return true, nil
+			}
+		} else if isFramesElidedLine(trimmed) {
 			cur.Stack.Elided = true
 			// TODO(maruel): New state.
 			return true, nil
@@ -887,10 +934,20 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		s.state = done
 		return false, nil
 
-	case gotFileCreated:
+	case gotFileCreated, gotAncestorElided:
 		if len(trimmed) == 0 {
 			s.state = betweenRoutine
 			return true, nil
+		}
+		if s.state == gotAncestorElided {
+			if found, err := cur.parseCreated(trimmed); found {
+				s.state = gotCreated
+				return err == nil, err
+			}
+		}
+		if found, err := cur.parseAncestor(trimmed); found {
+			s.state = gotFileFunc
+			return err == nil, err
 		}
 		s.state = done
 		return false, nil
@@ -1063,7 +1120,8 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 //
 // It only returns an error if it also returns true.
 func (s *scanningState) scanFuncLine(g *Goroutine, line, trimmed []byte) (bool, error) {
-	if m := reNonGo.FindSubmatch(trimmed); m != nil {
+	// The runtime prints no frame of code outside Go in an ancestor.
+	if m := reNonGo.FindSubmatch(trimmed); m != nil && len(g.Ancestors) == 0 {
 		pc, err := parsePC(m[1], trimmed)
 		if err != nil {
 			return true, err
@@ -1087,11 +1145,12 @@ func (s *scanningState) heldName() []byte {
 	return l[len(s.prefix):]
 }
 
-// takeGoFunc appends the held line to g as a Go function call and releases
-// it. It returns false when the held line is not one, which ends the snapshot
-// before it, an error right after the goroutine header. It also returns false
-// with the error of arguments that do not parse; the call is appended without
-// them and the held line stays in the suffix.
+// takeGoFunc appends the held line as a Go function call to the stack of g
+// or of its last ancestor and releases it. It returns false when the held line
+// is not one, which ends the snapshot before it, an error right after the
+// goroutine header or for a call of an ancestor with arguments other than
+// "...". It also returns false with the error of arguments that do not parse;
+// the call is appended without them and the held line stays in the suffix.
 func (s *scanningState) takeGoFunc(g *Goroutine) (bool, error) {
 	c := Call{}
 	found, err := parseFunc(&c, s.heldName())
@@ -1101,11 +1160,15 @@ func (s *scanningState) takeGoFunc(g *Goroutine) (bool, error) {
 		}
 		return false, nil
 	}
-	// Increase performance by always allocating 4 calls minimally.
-	if g.Stack.Calls == nil {
-		g.Stack.Calls = make([]Call, 0, 4)
+	if err == nil && len(g.Ancestors) != 0 && (!c.Args.Elided || len(c.Args.Values) != 0) {
+		return false, fmt.Errorf("expected a function with (...) in an ancestor, got: %q", bytes.TrimSpace(s.pending))
 	}
-	g.Stack.Calls = append(g.Stack.Calls, c)
+	st, _ := g.section()
+	// Increase performance by always allocating 4 calls minimally.
+	if st.Calls == nil {
+		st.Calls = make([]Call, 0, 4)
+	}
+	st.Calls = append(st.Calls, c)
 	if err != nil {
 		return false, err
 	}
@@ -1115,7 +1178,15 @@ func (s *scanningState) takeGoFunc(g *Goroutine) (bool, error) {
 
 // isFramesElidedLine returns true for "...N frames elided...".
 func isFramesElidedLine(line []byte) bool {
-	return bytes.HasPrefix(line, []byte("...")) && bytes.HasSuffix(line, []byte(" frames elided..."))
+	n, ok := bytes.CutPrefix(line, threeDots)
+	if !ok {
+		return false
+	}
+	if n, ok = bytes.CutSuffix(n, []byte(" frames elided...")); !ok {
+		return false
+	}
+	_, ok = atou(n)
+	return ok
 }
 
 // parseFunc only return an error if it also returns true.
@@ -1257,9 +1328,9 @@ func hasSrcPrefix(p string, s map[string]string) bool {
 func getFiles(goroutines []*Goroutine) []string {
 	files := map[string]struct{}{}
 	for _, g := range goroutines {
-		for i := range g.Stack.Calls {
+		for c := range g.frames() {
 			// The roots come from Go frames; a C frame is classified by them.
-			if c := &g.Stack.Calls[i]; c.PC == 0 {
+			if c.PC == 0 {
 				files[c.RemoteSrcPath] = struct{}{}
 			}
 		}

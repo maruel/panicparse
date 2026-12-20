@@ -87,3 +87,21 @@
   dump there. A Go function line indented more than its goroutine header,
   which the runtime never prints, ends the dump too; its name used to keep
   the extra spaces.
+- The `[originating from goroutine N]:` sections that
+  `GODEBUG=tracebackancestors=N` adds are parsed into the new
+  `Signature.Ancestors`, nearest creator first, each with its `Stack` and its
+  `CreatedBy`. Such a dump stopped parsing at the first section and `pp`
+  printed the rest as raw text, one goroutine at a time. The first section
+  names `Goroutine.CreatorID`, also when the runtime hides the `created by`
+  line, e.g. of a goroutine running a finalizer; the new
+  `Goroutine.AncestorCreatorIDs` and `Bucket.AncestorCreatorIDs` hold the IDs
+  of the other sections. Ancestors take part in bucketing like the creator,
+  their goroutine IDs do not. The runtime prints no argument for these frames,
+  so `Args.Elided` is set and source analysis does not decode them. `pp` prints
+  each ancestor below the stack, e.g.
+  `  Originating from goroutine 8 [Created by main.a @ main.go:30]` followed by
+  `    main main.go:26 b(...)`, and the HTML output prints each in a collapsed
+  section. `...additional frames elided...` is accepted only after the frames
+  of an ancestor, where the runtime prints it.
+- Buckets that differ only by their creator or ancestors are ordered by their
+  lowest goroutine ID; their order changed between runs.

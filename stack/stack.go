@@ -15,8 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"iter"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -776,6 +778,37 @@ func (s *Stack) updateLocations(goroot, localgoroot string, localgomods, gopaths
 	return r
 }
 
+// Ancestor is a goroutine that created, directly or not, the goroutines of a
+// [Signature], as printed with GODEBUG=tracebackancestors=N.
+type Ancestor struct {
+	// Stack is the stack of the goroutine when it created the next goroutine of
+	// the chain.
+	//
+	// The runtime records return addresses and prints them without the caller
+	// adjustment of other frames, so a line can be the one after the call. It
+	// prints no arguments, so each Call has [Args.Elided] set and no value. It
+	// records at most 50 frames; Elided is set when it filled them.
+	Stack Stack
+	// CreatedBy is the call that created this goroutine, if printed. It is a
+	// single Call.
+	CreatedBy Stack
+
+	// Disallow initialization with unnamed parameters.
+	_ struct{}
+}
+
+// equal returns true only if both ancestors are exactly equal.
+func (a *Ancestor) equal(r *Ancestor) bool {
+	return a.CreatedBy.equal(&r.CreatedBy) && a.Stack.equal(&r.Stack)
+}
+
+// updateLocations calls updateLocations on both CreatedBy and Stack and
+// returns true if they were both resolved.
+func (a *Ancestor) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
+	r := a.CreatedBy.updateLocations(goroot, localgoroot, localgomods, gopaths)
+	return a.Stack.updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+}
+
 // Signature represents the signature of one or multiple goroutines.
 //
 // It is effectively the stack trace plus the goroutine internal bits, like
@@ -810,6 +843,12 @@ type Signature struct {
 	//
 	// When the race detector is enabled, a full stack snapshot is available.
 	CreatedBy Stack
+	// Ancestors are the goroutines that created this goroutine, nearest first,
+	// printed when the program runs with GODEBUG=tracebackancestors=N, which
+	// keeps at most N of them: Ancestors[0] is the goroutine that created this
+	// one, running CreatedBy, and Ancestors[i+1] the one that created
+	// Ancestors[i], running Ancestors[i].CreatedBy.
+	Ancestors []Ancestor
 	// SleepMin is the wait time in minutes, if applicable.
 	//
 	// Not set when running under the race detector.
@@ -848,7 +887,7 @@ func (s *Signature) equal(r *Signature) bool {
 	if s.State != r.State || !s.CreatedBy.equal(&r.CreatedBy) || s.Locked != r.Locked || s.SleepMin != r.SleepMin || s.SleepMax != r.SleepMax {
 		return false
 	}
-	return s.Stack.equal(&r.Stack)
+	return slices.EqualFunc(s.Ancestors, r.Ancestors, func(a, b Ancestor) bool { return a.equal(&b) }) && s.Stack.equal(&r.Stack)
 }
 
 // similar returns true if the two Signature are equal or almost but not quite
@@ -860,7 +899,8 @@ func (s *Signature) similar(r *Signature, similar Similarity) bool {
 	if similar == ExactFlags && s.Locked != r.Locked {
 		return false
 	}
-	return s.Stack.similar(&r.Stack, similar)
+	// Ancestor frames have no argument, so similar ancestors are equal.
+	return slices.EqualFunc(s.Ancestors, r.Ancestors, func(a, b Ancestor) bool { return a.equal(&b) }) && s.Stack.similar(&r.Stack, similar)
 }
 
 // merge merges two similar Signature, zapping out differences.
@@ -870,6 +910,7 @@ func (s *Signature) merge(r *Signature) *Signature {
 	return &Signature{
 		State:     s.State,     // Drop right side.
 		CreatedBy: s.CreatedBy, // Drop right side.
+		Ancestors: s.Ancestors, // Equal on both sides.
 		SleepMin:  minSleep,
 		SleepMax:  maxSleep,
 		Stack:     *s.Stack.merge(&r.Stack),
@@ -903,10 +944,31 @@ func (s *Signature) less(r *Signature) bool {
 	return false
 }
 
-// updateLocations calls updateLocations on both CreatedBy and Stack and
-// returns true if they were both resolved.
+// frames returns the calls of Stack, then those of each ancestor.
+func (s *Signature) frames() iter.Seq[*Call] {
+	return func(yield func(*Call) bool) {
+		for i := range s.Stack.Calls {
+			if !yield(&s.Stack.Calls[i]) {
+				return
+			}
+		}
+		for i := range s.Ancestors {
+			for j := range s.Ancestors[i].Stack.Calls {
+				if !yield(&s.Ancestors[i].Stack.Calls[j]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// updateLocations calls updateLocations on CreatedBy, Ancestors and Stack and
+// returns true if they were all resolved.
 func (s *Signature) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
 	r := s.CreatedBy.updateLocations(goroot, localgoroot, localgomods, gopaths)
+	for i := range s.Ancestors {
+		r = s.Ancestors[i].updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+	}
 	r = s.Stack.updateLocations(goroot, localgoroot, localgomods, gopaths) && r
 	return r
 }
@@ -919,11 +981,17 @@ type Goroutine struct {
 
 	// ID is the goroutine id.
 	ID int
-	// CreatorID is the ID of the goroutine that created this goroutine.
+	// CreatorID is the ID of the goroutine that created this goroutine, named
+	// by the "created by" line or by the section of [Signature.Ancestors][0].
 	//
 	// It is 0 when the dump does not name it, e.g. for goroutine 1 and under the
 	// race detector.
 	CreatorID int
+	// AncestorCreatorIDs are the IDs of the goroutines that created
+	// [Signature.Ancestors]: AncestorCreatorIDs[i] is the ID of the goroutine that
+	// created Ancestors[i], which is Ancestors[i+1]. The runtime does not name
+	// the creator of the last ancestor, so it has one item less than Ancestors.
+	AncestorCreatorIDs []int
 	// Labels are the goroutine's runtime/pprof labels, in the order of the
 	// goroutine header. runtime/pprof sorts them by key and keeps keys unique.
 	//
@@ -946,7 +1014,9 @@ type Goroutine struct {
 	_ struct{}
 }
 
-// parseCreated parses a "created by" line into CreatedBy and CreatorID.
+// parseCreated parses a "created by" line into CreatedBy and CreatorID, or
+// into the CreatedBy of the last ancestor once one is printed. The runtime
+// does not name the creating goroutine in an ancestor.
 //
 // It only returns an error if it also returns true.
 //
@@ -963,14 +1033,55 @@ func (g *Goroutine) parseCreated(line []byte) (bool, error) {
 	// Set here in case the file line is corrupted.
 	c.ImportPath = c.Func.ImportPath
 	if len(match[2]) != 0 {
+		if len(g.Ancestors) != 0 {
+			return true, fmt.Errorf("unexpected creating goroutine in an ancestor on line: %q", bytes.TrimSpace(line))
+		}
 		id, ok := atou(match[2])
 		if !ok {
 			return true, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(line))
 		}
 		g.CreatorID = id
 	}
-	g.CreatedBy.Calls = []Call{c}
+	_, createdBy := g.section()
+	createdBy.Calls = []Call{c}
 	return true, nil
+}
+
+// parseAncestor parses an "[originating from goroutine N]:" line that starts
+// an ancestor of g. The first one names the creating goroutine.
+//
+// It only returns an error if it also returns true.
+//
+// Uses reAncestor.
+func (g *Goroutine) parseAncestor(line []byte) (bool, error) {
+	match := reAncestor.FindSubmatch(line)
+	if match == nil {
+		return false, nil
+	}
+	id, ok := atou(match[1])
+	if !ok {
+		return true, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(line))
+	}
+	if len(g.Ancestors) == 0 {
+		if g.CreatorID != 0 && g.CreatorID != id {
+			return true, fmt.Errorf("ancestor goroutine %d is not the creating goroutine %d on line: %q", id, g.CreatorID, bytes.TrimSpace(line))
+		}
+		g.CreatorID = id
+	} else {
+		g.AncestorCreatorIDs = append(g.AncestorCreatorIDs, id)
+	}
+	g.Ancestors = append(g.Ancestors, Ancestor{})
+	return true, nil
+}
+
+// section returns the stack and the creator call that the next frame or
+// "created by" line of g fills: those of its last ancestor once one is
+// printed.
+func (g *Goroutine) section() (stack, createdBy *Stack) {
+	if n := len(g.Ancestors); n != 0 {
+		return &g.Ancestors[n-1].Stack, &g.Ancestors[n-1].CreatedBy
+	}
+	return &g.Stack, &g.CreatedBy
 }
 
 // Label is a goroutine label set with runtime/pprof.

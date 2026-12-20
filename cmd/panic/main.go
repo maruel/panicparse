@@ -126,15 +126,19 @@ func panicRaceDisabled(name string) {
 	_, _ = fmt.Fprintf(stdErr, help, name)
 }
 
-func rerunWithFastCrash() {
-	if os.Getenv("GORACE") != "log_path=stderr halt_on_error=1" {
+// rerunWith runs this executable again with the environment variable key set
+// to value, unless it already is, and exits with its exit code. The value
+// replaces the inherited one, e.g. other GODEBUG settings. The runtime and the
+// race detector read their settings at startup.
+func rerunWith(key, value string) {
+	if os.Getenv(key) != value {
 		exe, err := os.Executable()
 		if err != nil {
 			_, _ = fmt.Fprintln(stdErr, err)
 			os.Exit(1)
 		}
 		c := exec.CommandContext(context.Background(), exe, os.Args[1:]...) // #nosec G702 -- re-executes this binary without a shell.
-		c.Env = append(os.Environ(), "GORACE=log_path=stderr halt_on_error=1")
+		c.Env = append(os.Environ(), key+"="+value)
 		c.Stderr = os.Stderr
 		if err := c.Run(); err != nil {
 			if e, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -166,7 +170,7 @@ func panicRace() {
 		panicRaceDisabled("race")
 		return
 	}
-	rerunWithFastCrash()
+	rerunWith("GORACE", "log_path=stderr halt_on_error=1")
 
 	i := 0
 	// Do two separate calls so that the 'created at' stacks are different.
@@ -182,6 +186,14 @@ func panicRace() {
 //go:noinline
 func panicChanStruct(_ chan struct{}) {
 	panic("test")
+}
+
+// panicGoroutineAncestors runs panicGoroutineCreators with
+// GODEBUG=tracebackancestors=2, so the dump shows the stacks of the creating
+// goroutines.
+func panicGoroutineAncestors() {
+	rerunWith("GODEBUG", "tracebackancestors=2")
+	panicGoroutineCreators()
 }
 
 // panicGoroutineCreators starts two goroutines that each start two goroutines
@@ -246,7 +258,7 @@ func panicRaceUnaligned() {
 		panicRaceDisabled("race_unaligned")
 		return
 	}
-	rerunWithFastCrash()
+	rerunWith("GORACE", "log_path=stderr halt_on_error=1")
 
 	a := [8]byte{}
 	b := (*int64)(unsafe.Pointer(&a[0]))
@@ -354,6 +366,11 @@ var types = map[string]struct {
 			wg.Wait()
 			panicint(42)
 		},
+	},
+
+	"goroutine_ancestors": {
+		"goroutine_creators that also prints the stacks of the creators",
+		panicGoroutineAncestors,
 	},
 
 	"goroutine_creators": {

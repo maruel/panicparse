@@ -71,6 +71,17 @@ func TestAggregated(t *testing.T) {
 				t.Fatalf("HTML misses %q", w)
 			}
 		})
+		t.Run("ancestors", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getAncestorsSnapshot(t).Aggregate(AnyPointer).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"Originating from 2 goroutines" + ancestorsCreatedBy, "Originating from goroutine 1"}
+			if diff := cmp.Diff(want, ancestorSummaries(buf.String())); diff != "" {
+				t.Fatalf("summary mismatch (-want +got):\n%s", diff)
+			}
+		})
 		t.Run("labels", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
@@ -292,9 +303,12 @@ func TestSnapshot(t *testing.T) {
 			{ImportPath: "net/http", LocalSrcPath: "/goroot/src/net/http/transport.go"},
 			{ImportPath: "unknown"},
 		}
-		s := Snapshot{Goroutines: []*Goroutine{{Stack: Stack{Calls: calls}}}}
+		// A package that only an ancestor executes.
+		ancestors := []Ancestor{{Stack: Stack{Calls: []Call{{ImportPath: "example.com/o@v1.0.0", LocalSrcPath: "/gopath/pkg/mod/example.com/o@v1.0.0/a.go"}}}}}
+		s := Snapshot{Goroutines: []*Goroutine{{Stack: Stack{Calls: calls}, Ancestors: ancestors}}}
 		want := map[string]string{
 			"example.com/m/sub": "/gopath/pkg/mod/example.com/m@v1.2.0/sub",
+			"example.com/o":     "/gopath/pkg/mod/example.com/o@v1.0.0",
 			// Two versions of a module.
 			"example.com/n": "",
 			"net/http":      "/goroot/src/net/http",
@@ -339,6 +353,34 @@ func TestSnapshot(t *testing.T) {
 					t.Errorf("HTML misses %q", w)
 				}
 			}
+		})
+		t.Run("ancestors", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getAncestorsSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{
+				"Originating from goroutine 8" + ancestorsCreatedBy,
+				"Originating from goroutine 1",
+				"Originating from goroutine 7" + ancestorsCreatedBy,
+				"Originating from goroutine 1",
+			}
+			got := ancestorSummaries(buf.String())
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("summary mismatch (-want +got):\n%s", diff)
+			}
+			// The stack of an ancestor follows its summary; the runtime prints no
+			// argument.
+			wantStack := "</summary><table class=\"stack\"><tr>\n" +
+				"<td>0</td>\n<td>\n<a href=\"https://godoc.org/main\">main</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go\">main.go:204</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncMain Exported\"><a href=\"https://godoc.org/main\">panicGoroutineCreators</a></span>(<span class=\"args\"><span>…</span></span>)\n</td>\n" +
+				"</tr></table></details>"
+			_, last, _ := strings.Cut(buf.String(), "<summary>Originating from goroutine 1")
+			last, _, _ = strings.Cut(last, "</details>")
+			compareString(t, wantStack, last+"</details>")
 		})
 		t.Run("cgo", func(t *testing.T) {
 			t.Parallel()
@@ -451,6 +493,78 @@ func getHeadersSnapshot(t *testing.T) *Snapshot {
 	s, _, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
 	if !errors.Is(err, io.EOF) {
 		t.Fatal(err)
+	}
+	return s
+}
+
+// ancestorsCreatedBy is the HTML of the creator of goroutines 8 and 7 of
+// getAncestorsSnapshot.
+const ancestorsCreatedBy = ` <span class="created">Created by: <span class="call hastooltip"><span class="tooltip">` +
+	"SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n" +
+	`</span><a href="file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go">main.go:204</a> <span class="FuncMain Exported">` +
+	"\n" + `<a href="https://godoc.org/main">main.panicGoroutineCreators</a></span>()` + "\n</span></span>"
+
+// reAncestorSummary matches the summary of an ancestor in the HTML output.
+var reAncestorSummary = regexp.MustCompile(`(?s)<details class="ancestor"><summary>(.*?)</summary>`)
+
+// ancestorSummaries returns the summaries of the ancestors in the HTML output.
+func ancestorSummaries(html string) []string {
+	matches := reAncestorSummary.FindAllStringSubmatch(html, -1)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// getAncestorsSnapshot returns two goroutines with the same signature,
+// created by goroutines 8 and 7 that goroutine 1 created, captured from
+// "panic goroutine_ancestors".
+func getAncestorsSnapshot(t *testing.T) *Snapshot {
+	data := []string{
+		"goroutine 9 [sleep]:",
+		"time.Sleep(0xdf8475800)",
+		"\t/goroot/src/runtime/time.go:368 +0x165",
+		"main.spawnSleepers.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:220 +0x2b",
+		"created by main.spawnSleepers in goroutine 8",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"[originating from goroutine 8]:",
+		"main.spawnSleepers(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"main.panicGoroutineCreators.func1(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:206 +0x1c",
+		"created by main.panicGoroutineCreators",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"[originating from goroutine 1]:",
+		"main.panicGoroutineCreators(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"",
+		"goroutine 17 [sleep]:",
+		"time.Sleep(0xdf8475800)",
+		"\t/goroot/src/runtime/time.go:368 +0x165",
+		"main.spawnSleepers.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:220 +0x2b",
+		"created by main.spawnSleepers in goroutine 7",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"[originating from goroutine 7]:",
+		"main.spawnSleepers(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"main.panicGoroutineCreators.func1(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:206 +0x1c",
+		"created by main.panicGoroutineCreators",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"[originating from goroutine 1]:",
+		"main.panicGoroutineCreators(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"",
+	}
+	s, suffix, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if len(suffix) != 0 {
+		t.Fatalf("unexpected suffix %q", suffix)
 	}
 	return s
 }

@@ -54,6 +54,19 @@
   </span>
 {{- end -}}
 
+{{- /* Accepts a list of goroutine IDs */ -}}
+{{- define "Goroutines" -}}
+  {{- if eq (len .) 1}}goroutine {{index . 0}}
+  {{- else}}{{len .}} goroutines
+  {{- end -}}
+{{- end -}}
+
+{{- /* Accepts an Ancestor; the caller opens its details and summary */ -}}
+{{- define "RenderAncestor" -}}
+  {{- with .CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index . 0}}</span>{{end -}}
+  </summary>{{template "RenderCalls" .Stack}}</details>
+{{- end -}}
+
 {{- /* Accepts a Stack */ -}}
 {{- define "RenderCalls" -}}
   <table class="stack">
@@ -172,6 +185,9 @@
   .created {
     white-space: nowrap;
   }
+  .ancestor {
+    margin-left: 1em;
+  }
   .race {
     font-weight: 700;
     color: #600;
@@ -239,14 +255,15 @@
       {{- with $e.Labels}} <span class="labels">{ {{- range $i, $l := .}}{{if $i}}, {{end}}{{$l.String}}{{end -}} }</span>
       {{- end -}}
       {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}
-        {{- with $e.CreatorIDs -}}
-          {{- if eq (len .) 1}} in goroutine {{index . 0}}
-          {{- else}} in {{len .}} goroutines
-          {{- end -}}
-        {{- end -}}
+        {{- with $e.CreatorIDs}} in {{template "Goroutines" .}}{{end -}}
       </span>
       {{- end -}}
       {{template "RenderCalls" $e.Signature.Stack}}
+      {{- $ids := $e.CreatorIDs -}}
+      {{- range $j, $a := $e.Ancestors}}
+      <details class="ancestor"><summary>Originating from {{template "Goroutines" $ids}}{{template "RenderAncestor" $a}}
+        {{- if lt $j (len $e.AncestorCreatorIDs)}}{{$ids = index $e.AncestorCreatorIDs $j}}{{end -}}
+      {{- end -}}
     {{- end -}}
   {{- else -}}
     {{- range $i, $e := .Snapshot.Goroutines -}}
@@ -268,6 +285,11 @@
       </span>
       {{- end -}}
       {{template "RenderCalls" $e.Signature.Stack}}
+      {{- $id := $e.CreatorID -}}
+      {{- range $j, $a := $e.Ancestors}}
+      <details class="ancestor"><summary>Originating from goroutine {{$id}}{{template "RenderAncestor" $a}}
+        {{- if lt $j (len $e.AncestorCreatorIDs)}}{{$id = index $e.AncestorCreatorIDs $j}}{{end -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
 </div>

@@ -61,6 +61,10 @@ type Bucket struct {
 	// CreatorIDs is the sorted set of [Goroutine.CreatorID] values of these
 	// goroutines, excluding 0.
 	CreatorIDs []int
+	// AncestorCreatorIDs are, for each item of
+	// [Goroutine.AncestorCreatorIDs], the sorted set of its values in these
+	// goroutines.
+	AncestorCreatorIDs [][]int
 	// Labels are the [Goroutine.Labels] that all these goroutines hold with
 	// the same value, in the order of the first goroutine.
 	Labels []Label

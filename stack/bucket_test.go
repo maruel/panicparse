@@ -153,6 +153,98 @@ func TestAggregateExactMatching(t *testing.T) {
 	}
 	compareBuckets(t, want, s.Aggregate(ExactLines).Buckets)
 	compareString(t, "", string(suffix))
+	t.Run("ancestors", func(t *testing.T) {
+		t.Parallel()
+		s := getAncestorsSnapshot(t)
+		const mainGo = "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go"
+		want := []*Bucket{
+			{
+				State: "sleep",
+				CreatedBy: Stack{
+					Calls: []Call{newCall("main.spawnSleepers", Args{}, mainGo, 218)},
+				},
+				Ancestors: []Ancestor{
+					{
+						Stack: Stack{
+							Calls: []Call{
+								newCall("main.spawnSleepers", Args{Elided: true}, mainGo, 218),
+								newCall("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 206),
+							},
+						},
+						CreatedBy: Stack{
+							Calls: []Call{newCall("main.panicGoroutineCreators", Args{}, mainGo, 204)},
+						},
+					},
+					{
+						Stack: Stack{
+							Calls: []Call{newCall("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 204)},
+						},
+					},
+				},
+				Stack: Stack{
+					Calls: []Call{
+						newCall("time.Sleep", Args{Values: []Arg{ptr64(0xdf8475800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+						newCall("main.spawnSleepers.func1", Args{}, mainGo, 220),
+					},
+				},
+				IDs:                []int{9, 17},
+				CreatorIDs:         []int{7, 8},
+				AncestorCreatorIDs: [][]int{{1}},
+				First:              true,
+			},
+		}
+		compareBuckets(t, want, s.Aggregate(ExactLines).Buckets)
+	})
+	t.Run("ancestors differ", func(t *testing.T) {
+		t.Parallel()
+		// Captured from go1.27.5 with GODEBUG=tracebackancestors=2: goroutine 1,
+		// then 2 goroutines with the same stack and creator, whose creators were
+		// created by different calls. Their buckets tie and neither holds First.
+		data := []string{
+			"goroutine 1 [running]:",
+			"main.main()",
+			"\t/gopath/src/probe/main.go:54 +0xb8",
+			"",
+			"goroutine 17 [select (no cases)]:",
+			"main.shared.func1()",
+			"\t/gopath/src/probe/main.go:36 +0xf",
+			"created by main.shared in goroutine 7",
+			"\t/gopath/src/probe/main.go:36 +0x25",
+			"[originating from goroutine 7]:",
+			"main.shared(...)",
+			"\t/gopath/src/probe/main.go:35 +0x25",
+			"created by main.main",
+			"\t/gopath/src/probe/main.go:51 +0x8d",
+			"",
+			"goroutine 9 [select (no cases)]:",
+			"main.shared.func1()",
+			"\t/gopath/src/probe/main.go:36 +0xf",
+			"created by main.shared in goroutine 8",
+			"\t/gopath/src/probe/main.go:36 +0x25",
+			"[originating from goroutine 8]:",
+			"main.shared(...)",
+			"\t/gopath/src/probe/main.go:35 +0x25",
+			"created by main.main",
+			"\t/gopath/src/probe/main.go:52 +0x99",
+			"",
+		}
+		s, _, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		// Aggregate ranges over a map, so an order that depends on it fails in
+		// some of the runs.
+		for range 100 {
+			buckets := s.Aggregate(AnyValue).Buckets
+			got := make([][]int, 0, len(buckets))
+			for _, b := range buckets {
+				got = append(got, b.IDs)
+			}
+			if diff := cmp.Diff([][]int{{1}, {9}, {17}}, got); diff != "" {
+				t.Fatalf("Bucket IDs mismatch (-want +got):\n%s", diff)
+			}
+		}
+	})
 }
 
 func TestAggregateAggressive(t *testing.T) {

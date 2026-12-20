@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"go/build"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -641,6 +642,31 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 						Elided: true,
 					},
 					ID:    16,
+					First: true,
+				},
+			},
+		},
+
+		// The runtime prints this marker only after the frames of an ancestor.
+		{
+			name: "AdditionalFramesElidedInStack",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.f()",
+				"\t/gopath/src/probe/main.go:10 +0x1d",
+				"...additional frames elided...",
+				"main.main()",
+				"\t/gopath/src/probe/main.go:20 +0x1d",
+				"",
+			},
+			suffix: "...additional frames elided...\nmain.main()\n\t/gopath/src/probe/main.go:20 +0x1d\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{newCall("main.f", Args{}, "/gopath/src/probe/main.go", 10)},
+					},
+					ID:    1,
 					First: true,
 				},
 			},
@@ -1789,6 +1815,382 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 			},
 		},
 
+		// Captured from go1.27.5 with GODEBUG=tracebackancestors=2: a goroutine,
+		// its creator and the creator of its creator.
+		{
+			name: "Ancestors",
+			in: []string{
+				"panic: boom",
+				"",
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"created by main.b in goroutine 8",
+				"\t/gopath/src/probe/main.go:25 +0x1a",
+				"[originating from goroutine 8]:",
+				"main.b(...)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"created by main.a",
+				"\t/gopath/src/probe/main.go:30 +0x1a",
+				"[originating from goroutine 7]:",
+				"main.a(...)",
+				"\t/gopath/src/probe/main.go:31 +0x1a",
+				"created by main.main",
+				"\t/gopath/src/probe/main.go:44 +0xc5",
+				"",
+				"goroutine 1 [select (no cases)]:",
+				"main.main()",
+				"\t/gopath/src/probe/main.go:45 +0xca",
+				"",
+			},
+			prefix: "panic: boom\n\n",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "running",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
+					},
+					Ancestors: []Ancestor{
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+							},
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.a", Args{}, "/gopath/src/probe/main.go", 30)},
+							},
+						},
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.a", Args{Elided: true}, "/gopath/src/probe/main.go", 31)},
+							},
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 44)},
+							},
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:                 9,
+					CreatorID:          8,
+					AncestorCreatorIDs: []int{7},
+					First:              true,
+				},
+				{
+					State: "select (no cases)",
+					Stack: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 45)},
+					},
+					ID: 1,
+				},
+			},
+		},
+
+		// Captured from go1.27.5 with GODEBUG=tracebackancestors=2, 46 of the 48
+		// frames of the first ancestor removed. The runtime records 50 frames of
+		// an ancestor, then prints its marker. Goroutine 1 has no creator.
+		{
+			name: "AncestorsElided",
+			in: []string{
+				"panic: boom",
+				"",
+				"goroutine 20 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"created by main.main.func1 in goroutine 19",
+				"\t/gopath/src/probe/main.go:48 +0x1a",
+				"[originating from goroutine 19]:",
+				"main.main.func1(...)",
+				"\t/gopath/src/probe/main.go:48 +0x1a",
+				"main.recurse(...)",
+				"\t/gopath/src/probe/main.go:14 +0x1b",
+				"...additional frames elided...",
+				"created by main.main",
+				"\t/gopath/src/probe/main.go:48 +0xff",
+				"[originating from goroutine 1]:",
+				"main.main(...)",
+				"\t/gopath/src/probe/main.go:48 +0xff",
+				"",
+				"goroutine 1 [select (no cases)]:",
+				"main.main()",
+				"\t/gopath/src/probe/main.go:49 +0x105",
+				"",
+			},
+			prefix: "panic: boom\n\n",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "running",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 48)},
+					},
+					Ancestors: []Ancestor{
+						{
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main.func1", Args{Elided: true}, "/gopath/src/probe/main.go", 48),
+									newCall("main.recurse", Args{Elided: true}, "/gopath/src/probe/main.go", 14),
+								},
+								Elided: true,
+							},
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 48)},
+							},
+						},
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 48)},
+							},
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:                 20,
+					CreatorID:          19,
+					AncestorCreatorIDs: []int{1},
+					First:              true,
+				},
+				{
+					State: "select (no cases)",
+					Stack: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 49)},
+					},
+					ID: 1,
+				},
+			},
+		},
+
+		// Captured from go1.27.5 with GODEBUG=tracebackancestors=10: the runtime
+		// hides the creator of a goroutine running a finalizer, so only the
+		// ancestor names the creating goroutine.
+		{
+			name: "AncestorsNoCreatedBy",
+			in: []string{
+				"goroutine 18 [select (no cases)]:",
+				"main.setup.func1(0x0?)",
+				"\t/gopath/src/probe/main.go:12 +0xf",
+				"runtime.runFinalizers()",
+				"\t/goroot/src/runtime/mfinal.go:272 +0x3f7",
+				"[originating from goroutine 1]:",
+				"runtime.SetFinalizer(...)",
+				"\t/goroot/src/runtime/mfinal.go:537 +0x399",
+				"main.setup(...)",
+				"\t/gopath/src/probe/main.go:13 +0x45",
+				"main.main(...)",
+				"\t/gopath/src/probe/main.go:17 +0x13",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State: "select (no cases)",
+					Ancestors: []Ancestor{
+						{
+							Stack: Stack{
+								Calls: []Call{
+									newCall("runtime.SetFinalizer", Args{Elided: true}, "/goroot/src/runtime/mfinal.go", 537),
+									newCall("main.setup", Args{Elided: true}, "/gopath/src/probe/main.go", 13),
+									newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 17),
+								},
+							},
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.setup.func1", Args{Values: []Arg{{IsInaccurate: true}}}, "/gopath/src/probe/main.go", 12),
+							newCall("runtime.runFinalizers", Args{}, "/goroot/src/runtime/mfinal.go", 272),
+						},
+					},
+					ID:        18,
+					CreatorID: 1,
+					First:     true,
+				},
+			},
+		},
+
+		{
+			name: "AncestorIDErr",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"[originating from goroutine 123456789012345678901]:",
+				"main.b(...)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"",
+			},
+			suffix: "[originating from goroutine 123456789012345678901]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+			err:    errors.New("failed to parse goroutine id on line: \"[originating from goroutine 123456789012345678901]:\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:    9,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "AncestorNotCreatorErr",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"created by main.b in goroutine 8",
+				"\t/gopath/src/probe/main.go:25 +0x1a",
+				"[originating from goroutine 7]:",
+				"main.b(...)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"",
+			},
+			suffix: "[originating from goroutine 7]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+			err:    errors.New("ancestor goroutine 7 is not the creating goroutine 8 on line: \"[originating from goroutine 7]:\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
+					},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:        9,
+					CreatorID: 8,
+					First:     true,
+				},
+			},
+		},
+
+		{
+			name: "AncestorCreatedIDErr",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"[originating from goroutine 8]:",
+				"main.b(...)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"created by main.a in goroutine 7",
+				"\t/gopath/src/probe/main.go:30 +0x1a",
+				"",
+			},
+			suffix: "created by main.a in goroutine 7\n\t/gopath/src/probe/main.go:30 +0x1a\n",
+			err:    errors.New("unexpected creating goroutine in an ancestor on line: \"created by main.a in goroutine 7\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					Ancestors: []Ancestor{
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+							},
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:        9,
+					CreatorID: 8,
+					First:     true,
+				},
+			},
+		},
+
+		{
+			name: "AncestorArgsErr",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"[originating from goroutine 8]:",
+				"main.b(0x1)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"",
+			},
+			suffix: "main.b(0x1)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+			err:    errors.New("expected a function with (...) in an ancestor, got: \"main.b(0x1)\""),
+			want: []*Goroutine{
+				{
+					State:     "running",
+					Ancestors: []Ancestor{{}},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:        9,
+					CreatorID: 8,
+					First:     true,
+				},
+			},
+		},
+
+		// The runtime prints no frame of code outside Go in an ancestor, and no
+		// frame after its elision marker.
+		{
+			name: "AncestorNonGo",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"[originating from goroutine 8]:",
+				"non-Go function at pc=0x485981",
+				"",
+			},
+			suffix: "non-Go function at pc=0x485981\n",
+			want: []*Goroutine{
+				{
+					State:     "running",
+					Ancestors: []Ancestor{{}},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:        9,
+					CreatorID: 8,
+					First:     true,
+				},
+			},
+		},
+
+		{
+			name: "AncestorFrameAfterElided",
+			in: []string{
+				"goroutine 9 [running]:",
+				"main.c()",
+				"\t/gopath/src/probe/main.go:21 +0x2b",
+				"[originating from goroutine 8]:",
+				"main.b(...)",
+				"\t/gopath/src/probe/main.go:26 +0x1a",
+				"...additional frames elided...",
+				"main.a(...)",
+				"\t/gopath/src/probe/main.go:31 +0x1a",
+				"",
+			},
+			suffix: "main.a(...)\n\t/gopath/src/probe/main.go:31 +0x1a\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Ancestors: []Ancestor{
+						{
+							Stack: Stack{
+								Calls:  []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+								Elided: true,
+							},
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+					},
+					ID:        9,
+					CreatorID: 8,
+					First:     true,
+				},
+			},
+		},
+
 		{
 			name: "NoPackage",
 			in: []string{
@@ -2243,7 +2645,7 @@ func TestScanSnapshotSyntheticTwoSnapshots(t *testing.T) {
 						"main.init.func9",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						388,
+						405,
 					),
 					newCallLocal(
 						"main.main",
@@ -2537,13 +2939,14 @@ func TestPanic(t *testing.T) {
 	// Test runtime code. For those not in "custom", just assert that they
 	// succeed.
 	custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
-		"args_elided":        testPanicArgsElided,
-		"goroutine_creators": testPanicGoroutineCreators,
-		"goroutine_labels":   testPanicGoroutineLabels,
-		"mismatched":         testPanicMismatched,
-		"race":               testPanicRace,
-		"str":                testPanicStr,
-		"utf8":               testPanicUTF8,
+		"args_elided":         testPanicArgsElided,
+		"goroutine_ancestors": testPanicGoroutineAncestors,
+		"goroutine_creators":  testPanicGoroutineCreators,
+		"goroutine_labels":    testPanicGoroutineLabels,
+		"mismatched":          testPanicMismatched,
+		"race":                testPanicRace,
+		"str":                 testPanicStr,
+		"utf8":                testPanicUTF8,
 	}
 	// Make sure all custom handlers are showing up in cmds.
 	for n := range custom {
@@ -2569,6 +2972,7 @@ func TestPanic(t *testing.T) {
 			if !s.guessPaths() {
 				t.Fatal("expected GuessPaths to work")
 			}
+			compareString(t, "", string(suffix))
 			if f := custom[cmd]; f != nil {
 				f(t, s, &prefix, ppDir)
 				return
@@ -2580,7 +2984,6 @@ func TestPanic(t *testing.T) {
 			if got := len(s.Goroutines); got != e {
 				t.Fatalf("unexpected Goroutines; want %d, got %d", e, got)
 			}
-			compareString(t, "", string(suffix))
 		})
 	}
 }
@@ -2950,6 +3353,68 @@ func TestScanSnapshotToolchainRoots(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ancestors", func(t *testing.T) {
+		// Ancestor frames find and take roots like other Go frames; they have no
+		// argument, so source analysis does not load their files.
+		t.Parallel()
+		root := filepath.ToSlash(t.TempDir())
+		createTree(t, root, map[string]string{
+			"go/src/runtime/mfinal.go": "package runtime\n",
+			"probe/go.mod":             "module example.com/probe\n",
+			"probe/main.go":            "package main\n\nfunc setup(x *int) {}\n",
+			"lib/go.mod":               "module example.com/lib\n",
+			"lib/lib.go":               "package lib\n\nfunc Setup(x *int) {}\n",
+		})
+		input := strings.Join([]string{
+			"goroutine 18 [select (no cases)]:",
+			"main.setup(0xc000012345)",
+			"\t" + root + "/probe/main.go:3 +0xf",
+			"runtime.runFinalizers()",
+			"\t" + root + "/go/src/runtime/mfinal.go:272 +0x3f7",
+			"[originating from goroutine 1]:",
+			"runtime.SetFinalizer(...)",
+			"\t" + root + "/go/src/runtime/mfinal.go:537 +0x399",
+			"example.com/lib.Setup(...)",
+			"\t" + root + "/lib/lib.go:3 +0x45",
+			"main.main(...)",
+			"\t" + root + "/probe/main.go:17 +0x13",
+			"",
+		}, "\n")
+		opts := DefaultOpts()
+		opts.LocalGOROOT = pathJoin(root, "go")
+		opts.LocalGOPATHs = nil
+		s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		wantGomods := map[string]string{pathJoin(root, "lib"): "example.com/lib", pathJoin(root, "probe"): "example.com/probe"}
+		if diff := cmp.Diff(wantGomods, s.LocalGomods); diff != "" {
+			t.Errorf("LocalGomods (-want +got):\n%s", diff)
+		}
+		type frame struct {
+			Name     string
+			Location Location
+			Args     Args
+		}
+		calls := s.Goroutines[0].Ancestors[0].Stack.Calls
+		got := make([]frame, 0, len(calls))
+		for _, c := range calls {
+			got = append(got, frame{c.Func.Name, c.Location, c.Args})
+		}
+		want := []frame{
+			{"SetFinalizer", Stdlib, Args{Elided: true}},
+			{"Setup", GoMod, Args{Elided: true}},
+			{"main", GoMod, Args{Elided: true}},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("ancestor frames (-want +got):\n%s", diff)
+		}
+		c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
+		_ = c.augmentGoroutine(s.Goroutines[0])
+		if diff := cmp.Diff([]string{pathJoin(root, "probe", "main.go")}, slices.Collect(maps.Keys(c.parsed))); diff != "" {
+			t.Errorf("parsed files (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
@@ -2981,6 +3446,67 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 		},
 	}
 	similarGoroutines(t, want, s.Goroutines)
+}
+
+func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, ppDir string) {
+	if got := len(s.Goroutines); got != 7 {
+		t.Fatalf("want 7 goroutines, got %d", got)
+	}
+	// The runtime records an ancestor when it creates a goroutine, so they do
+	// not depend on scheduling, unlike the stacks of the goroutines.
+	mainGo := pathJoin(ppDir, "main.go")
+	root := Ancestor{
+		Stack: Stack{
+			Calls: []Call{
+				newCallLocal("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 205),
+				newCallLocal("main.panicGoroutineAncestors", Args{Elided: true}, mainGo, 197),
+				newCallLocal("main.main", Args{Elided: true}, mainGo, 79),
+			},
+		},
+	}
+	parent := Ancestor{
+		Stack: Stack{
+			Calls: []Call{
+				newCallLocal("main.spawnSleepers", Args{Elided: true}, mainGo, 219),
+				newCallLocal("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 207),
+			},
+		},
+		CreatedBy: Stack{
+			Calls: []Call{newCallLocal("main.panicGoroutineCreators", Args{}, mainGo, 205)},
+		},
+	}
+	var parents, creators []int
+	for _, g := range s.Goroutines {
+		if g.ID == 1 {
+			if g.Ancestors != nil {
+				t.Errorf("goroutine 1: unexpected ancestors %v", g.Ancestors)
+			}
+			continue
+		}
+		want := []Ancestor{root}
+		var wantIDs []int
+		switch f := g.CreatedBy.Calls[0].Func.Complete; f {
+		case "main.panicGoroutineCreators":
+			parents = append(parents, g.ID)
+		case "main.spawnSleepers":
+			want = []Ancestor{parent, root}
+			wantIDs = []int{1}
+			creators = append(creators, g.CreatorID)
+		default:
+			t.Fatalf("goroutine %d: unexpected creator %q", g.ID, f)
+		}
+		if diff := cmp.Diff(want, g.Ancestors); diff != "" {
+			t.Errorf("goroutine %d: Ancestors mismatch (-want +got):\n%s", g.ID, diff)
+		}
+		if diff := cmp.Diff(wantIDs, g.AncestorCreatorIDs); diff != "" {
+			t.Errorf("goroutine %d: AncestorCreatorIDs mismatch (-want +got):\n%s", g.ID, diff)
+		}
+	}
+	slices.Sort(parents)
+	slices.Sort(creators)
+	if len(creators) != 4 || !slices.Equal(parents, slices.Compact(creators)) {
+		t.Fatalf("want 4 goroutines created by %v, got %v", parents, creators)
+	}
 }
 
 func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
