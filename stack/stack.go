@@ -11,6 +11,7 @@
 package stack
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -84,13 +85,6 @@ func (f *Func) Init(raw string) error {
 		f.ImportPath = f.Complete[:endPkg]
 	}
 	f.Name = f.Complete[endPkg+1:]
-	if idx := strings.LastIndexByte(f.Name, ' '); idx > -1 {
-		cut := f.Name[:idx]
-		const inGoroutineSuffix = " in goroutine"
-		if before, ok := strings.CutSuffix(cut, inGoroutineSuffix); ok {
-			f.Name = before
-		}
-	}
 	f.DirName = f.ImportPath
 	if i := strings.LastIndexByte(f.DirName, '/'); i != -1 {
 		f.DirName = f.DirName[i+1:]
@@ -907,6 +901,11 @@ type Goroutine struct {
 
 	// ID is the goroutine id.
 	ID int
+	// CreatorID is the ID of the goroutine that created this goroutine.
+	//
+	// It is 0 when the dump does not name it, e.g. for goroutine 1 and under the
+	// race detector.
+	CreatorID int
 	// First is the goroutine first printed, normally the one that crashed.
 	First bool
 
@@ -919,6 +918,33 @@ type Goroutine struct {
 
 	// Disallow initialization with unnamed parameters.
 	_ struct{}
+}
+
+// parseCreated parses a "created by" line into CreatedBy and CreatorID.
+//
+// It only returns an error if it also returns true.
+//
+// Uses reCreated.
+func (g *Goroutine) parseCreated(line []byte) (bool, error) {
+	match := reCreated.FindSubmatch(line)
+	if match == nil {
+		return false, nil
+	}
+	c := Call{}
+	if err := c.Func.Init(string(match[1])); err != nil {
+		return true, err
+	}
+	// Set here in case the file line is corrupted.
+	c.ImportPath = c.Func.ImportPath
+	if len(match[2]) != 0 {
+		id, ok := atou(match[2])
+		if !ok {
+			return true, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(line))
+		}
+		g.CreatorID = id
+	}
+	g.CreatedBy.Calls = []Call{c}
+	return true, nil
 }
 
 // Private stuff.

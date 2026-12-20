@@ -61,6 +61,16 @@ func TestAggregated(t *testing.T) {
 				t.Fatal("unexpected")
 			}
 		})
+		t.Run("creators", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getCreatorsSnapshot(t).Aggregate(AnyPointer).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			if w := "</span> in 2 goroutines</span>"; !strings.Contains(buf.String(), w) {
+				t.Fatalf("HTML misses %q", w)
+			}
+		})
 		t.Run("footer", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
@@ -273,26 +283,41 @@ func TestSnapshot(t *testing.T) {
 	})
 	t.Run("ToHTML", func(t *testing.T) {
 		t.Parallel()
-		data := internaltest.PanicOutputs()["race"]
-		if data == nil {
-			t.Skip("-race is unsupported on this platform")
-		}
-		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Goroutines == nil {
-			t.Fatal("missing context")
-		}
-		if s.Goroutines[0].RaceAddr == 0 {
-			t.Fatal("expected a race")
-		}
-		if !s.IsRace() {
-			t.Fatal("expected a race")
-		}
-		if err := s.ToHTML(io.Discard, ""); err != nil {
-			t.Fatal(err)
-		}
+		t.Run("race", func(t *testing.T) {
+			t.Parallel()
+			data := internaltest.PanicOutputs()["race"]
+			if data == nil {
+				t.Skip("-race is unsupported on this platform")
+			}
+			s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Goroutines == nil {
+				t.Fatal("missing context")
+			}
+			if s.Goroutines[0].RaceAddr == 0 {
+				t.Fatal("expected a race")
+			}
+			if !s.IsRace() {
+				t.Fatal("expected a race")
+			}
+			if err := s.ToHTML(io.Discard, ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Run("creators", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getCreatorsSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []string{"</span> in goroutine 3</span>", "</span> in goroutine 1</span>"} {
+				if !strings.Contains(buf.String(), w) {
+					t.Errorf("HTML misses %q", w)
+				}
+			}
+		})
 	})
 }
 
@@ -328,6 +353,30 @@ func loadGoroutines() ([]byte, error) {
 	re := regexp.MustCompile("(\n[ \t]*)+")
 	htmlRaw = re.ReplaceAll(htmlRaw, []byte("\n"))
 	return htmlRaw, nil
+}
+
+// getCreatorsSnapshot returns two goroutines created by one function from
+// goroutines 3 and 1.
+func getCreatorsSnapshot(t *testing.T) *Snapshot {
+	data := []string{
+		"goroutine 6 [chan receive]:",
+		"main.func·001()",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+		"created by main.mainImpl in goroutine 3",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+		"",
+		"goroutine 7 [chan receive]:",
+		"main.func·001()",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+		"created by main.mainImpl in goroutine 1",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+		"",
+	}
+	s, _, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	return s
 }
 
 // getBuckets returns a slice for testing.

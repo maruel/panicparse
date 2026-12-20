@@ -8,6 +8,7 @@ package internal
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/maruel/panicparse/v2/stack"
@@ -65,7 +66,11 @@ func (p *Palette) GoroutineHeader(g *stack.Goroutine, pf pathFormat, multipleGor
 	if g.Locked {
 		extra += " [locked]"
 	}
-	if c := pf.createdByString(&g.Signature); c != "" {
+	var creators []int
+	if g.CreatorID != 0 {
+		creators = []int{g.CreatorID}
+	}
+	if c := pf.createdByString(&g.Signature, creators); c != "" {
 		extra += p.CreatedBy + " [Created by " + c + "]"
 	}
 	if g.RaceAddr != 0 {
@@ -91,7 +96,7 @@ func (p *Palette) BucketHeader(b *stack.Bucket, pf pathFormat, multipleBuckets b
 	if b.Locked {
 		extra += " [locked]"
 	}
-	if c := pf.createdByString(&b.Signature); c != "" {
+	if c := pf.createdByString(&b.Signature, b.CreatorIDs); c != "" {
 		extra += p.CreatedBy + " [Created by " + c + "]"
 	}
 	return fmt.Sprintf(
@@ -189,11 +194,22 @@ func (pf pathFormat) formatCall(c *stack.Call) string {
 	}
 }
 
-func (pf pathFormat) createdByString(s *stack.Signature) string {
+// createdByString names the creator call and the creating goroutine, or their
+// count when there are several.
+func (pf pathFormat) createdByString(s *stack.Signature, creators []int) string {
 	if len(s.CreatedBy.Calls) == 0 {
 		return ""
 	}
-	return s.CreatedBy.Calls[0].Func.DirName + "." + s.CreatedBy.Calls[0].Func.Name + " @ " + pf.formatCall(&s.CreatedBy.Calls[0])
+	c := &s.CreatedBy.Calls[0]
+	in := ""
+	switch len(creators) {
+	case 0:
+	case 1:
+		in = " in goroutine " + strconv.Itoa(creators[0])
+	default:
+		in = " in " + strconv.Itoa(len(creators)) + " goroutines"
+	}
+	return c.Func.DirName + "." + c.Func.Name + in + " @ " + pf.formatCall(c)
 }
 
 // calcBucketsLengths returns the maximum length of the source lines and

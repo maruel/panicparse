@@ -53,3 +53,11 @@
   words, keeps its raw words, `T{0x1, 0x2, ...}`. The receiver slot of a method
   of a generic type or of a generic method, where the runtime prints the
   instantiation dictionary, is `dict=0x4a1c0b`.
+- The creator of a goroutine, from `created by F in goroutine N`, is the
+  function `F` without the ` in goroutine N` suffix; `Func.Complete` held the
+  suffix. The new `Goroutine.CreatorID` is `N`, and `Bucket.CreatorIDs` lists
+  the distinct `N` of a bucket. Goroutines that differed only by `N` now share
+  a bucket. `pp` and the HTML output append `in goroutine N` to the creator,
+  or `in K goroutines` for a bucket with several creators, e.g. `pp` prints
+  `[Created by main.f in goroutine 7 @ main.go:12]`. `Func.Init` no longer
+  strips ` in goroutine N` from `Func.Name`.

@@ -58,6 +58,9 @@ type Bucket struct {
 
 	// IDs is the ID of each Goroutine with this Signature.
 	IDs []int
+	// CreatorIDs is the sorted set of [Goroutine.CreatorID] values of these
+	// goroutines, excluding 0.
+	CreatorIDs []int
 	// First is true if this Bucket contains the first goroutine, e.g. the one
 	// Signature that likely generated the panic() call, if any.
 	First bool

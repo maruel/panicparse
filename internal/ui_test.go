@@ -86,6 +86,10 @@ func TestBucketHeader(t *testing.T) {
 	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, relPath, false))
 	compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, true))
 	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+	b.CreatorIDs = []int{1}
+	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in goroutine 1 @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+	b.CreatorIDs = []int{1, 3}
+	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
 
 	b = stack.Bucket{
 		State:    "b0rked",
@@ -96,6 +100,23 @@ func TestBucketHeader(t *testing.T) {
 		First:    true,
 	}
 	compareString(t, "C0: b0rked [6 minutes] [locked]A\n", testPalette.BucketHeader(&b, basePath, false))
+}
+
+func TestGoroutineHeader(t *testing.T) {
+	t.Parallel()
+	g := stack.Goroutine{
+		State: "chan receive",
+		CreatedBy: stack.Stack{
+			Calls: []stack.Call{
+				newCallLocal("main.mainImpl", stack.Args{}, "/home/user/go/src/github.com/foo/bar/baz.go", 74),
+			},
+		},
+		ID:        8,
+		CreatorID: 3,
+	}
+	compareString(t, "C8: chan receiveD [Created by main.mainImpl in goroutine 3 @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+	g.CreatorID = 0
+	compareString(t, "C8: chan receiveD [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
 }
 
 func TestStackLines(t *testing.T) {

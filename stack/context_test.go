@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -636,7 +637,7 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"",
 				"goroutine 24 [running]:",
 				"\tgoroutine running on other thread; stack unavailable",
-				"created by github.com/maruel/panicparse/stack.New",
+				"created by github.com/maruel/panicparse/stack.New in goroutine 7",
 				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
 				"",
 			},
@@ -657,8 +658,9 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 					Stack: Stack{
 						Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
 					},
-					ID:    24,
-					First: true,
+					ID:        24,
+					CreatorID: 7,
+					First:     true,
 				},
 			},
 		},
@@ -882,6 +884,39 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 		},
 
 		{
+			name: "CreatedIDErr",
+			in: []string{
+				"panic: reflect.Set: value of type",
+				"",
+				"goroutine 1 [running]:",
+				"github.com/maruel/panicparse/stack.func·002()",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110",
+				"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
+				"",
+			},
+			prefix: "panic: reflect.Set: value of type\n\n",
+			suffix: "created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\n\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381\n",
+			err:    errors.New("failed to parse goroutine id on line: \"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall(
+								"github.com/maruel/panicparse/stack.func·002",
+								Args{},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								110),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
 			name: "NoPackage",
 			in: []string{
 				"SIGQUIT: quit",
@@ -1071,7 +1106,7 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"        /home/maruel/go/src/foo/bar_test.go:155 +0xf1",
 				"  testing.tRunner(0x3382000, 0x1615bf8)",
 				"        /home/maruel/golang/go/src/testing/testing.go:865 +0xc0",
-				"  created by testing.(*T).Run",
+				"  created by testing.(*T).Run in goroutine 1",
 				"        /home/maruel/golang/go/src/testing/testing.go:916 +0x35a",
 				"",
 				"",
@@ -1118,8 +1153,9 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 								865),
 						},
 					},
-					ID:    8,
-					First: true,
+					ID:        8,
+					CreatorID: 1,
+					First:     true,
 				},
 			},
 		},
@@ -1628,11 +1664,12 @@ func TestPanic(t *testing.T) {
 	// Test runtime code. For those not in "custom", just assert that they
 	// succeed.
 	custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
-		"args_elided": testPanicArgsElided,
-		"mismatched":  testPanicMismatched,
-		"race":        testPanicRace,
-		"str":         testPanicStr,
-		"utf8":        testPanicUTF8,
+		"args_elided":        testPanicArgsElided,
+		"goroutine_creators": testPanicGoroutineCreators,
+		"mismatched":         testPanicMismatched,
+		"race":               testPanicRace,
+		"str":                testPanicStr,
+		"utf8":               testPanicUTF8,
 	}
 	// Make sure all custom handlers are showing up in cmds.
 	for n := range custom {
@@ -2140,6 +2177,57 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	similarGoroutines(t, want, s.Goroutines)
 }
 
+func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
+	if got := len(s.Goroutines); got != 7 {
+		t.Fatalf("want 7 goroutines, got %d", got)
+	}
+	var parents, creators []int
+	for _, g := range s.Goroutines {
+		calls := slices.Concat(g.Stack.Calls, g.CreatedBy.Calls)
+		for i := range calls {
+			if f := calls[i].Func.Complete; strings.Contains(f, " ") {
+				t.Errorf("goroutine %d: Func.Complete %q holds a space", g.ID, f)
+			}
+		}
+		if g.ID == 1 {
+			continue
+		}
+		switch f := g.CreatedBy.Calls[0].Func.Complete; f {
+		case "main.panicGoroutineCreators":
+			if g.CreatorID != 1 {
+				t.Errorf("goroutine %d: want CreatorID 1, got %d", g.ID, g.CreatorID)
+			}
+			parents = append(parents, g.ID)
+		case "main.spawnSleepers":
+			creators = append(creators, g.CreatorID)
+		default:
+			t.Errorf("goroutine %d: unexpected creator %q", g.ID, f)
+		}
+	}
+	slices.Sort(parents)
+	slices.Sort(creators)
+	if len(creators) != 4 || !slices.Equal(parents, slices.Compact(slices.Clone(creators))) {
+		t.Fatalf("want 4 goroutines created by %v, got %v", parents, creators)
+	}
+	// A goroutine dumped before it sleeps lands in another bucket, so only the
+	// union of the buckets' creators is stable.
+	got := map[string][]int{}
+	for _, b := range s.Aggregate(AnyPointer).Buckets {
+		if len(b.CreatedBy.Calls) != 0 {
+			f := b.CreatedBy.Calls[0].Func.Complete
+			got[f] = append(got[f], b.CreatorIDs...)
+		}
+	}
+	for f, ids := range got {
+		slices.Sort(ids)
+		got[f] = slices.Compact(ids)
+	}
+	want := map[string][]int{"main.panicGoroutineCreators": {1}, "main.spawnSleepers": parents}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Bucket.CreatorIDs mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
@@ -2298,7 +2386,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 				t.Fatal("expected Locked")
 			}
 			// This is a change detector on internal/main.go.
-			want := Stack{Calls: []Call{newCallLocal("main.main in goroutine 1", Args{}, pathJoin(pwebDir, "main.go"), 148)}}
+			want := Stack{Calls: []Call{newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 148)}}
 			compareStacks(t, &b.CreatedBy, &want)
 			for i := range b.Stack.Calls {
 				if strings.HasPrefix(b.Signature.Stack.Calls[i].ImportPath, "github.com/mattn/go-colorable") {
@@ -2312,7 +2400,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			{
 				want := Stack{
 					Calls: []Call{
-						newCallLocal("main.main in goroutine 1", Args{}, pathJoin(pwebDir, "main.go"), 63),
+						newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 63),
 					},
 				}
 				zapStacks(t, &want, &b.CreatedBy)

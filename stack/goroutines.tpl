@@ -230,7 +230,13 @@
       </h1>
       {{if $e.Locked}} <span class="locked">[locked]</span>
       {{- end -}}
-      {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}</span>
+      {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}
+        {{- with $e.CreatorIDs -}}
+          {{- if eq (len .) 1}} in goroutine {{index . 0}}
+          {{- else}} in {{len .}} goroutines
+          {{- end -}}
+        {{- end -}}
+      </span>
       {{- end -}}
       {{template "RenderCalls" $e.Signature.Stack}}
     {{- end -}}
@@ -247,7 +253,9 @@
       {{- end -}}
       {{if $e.RaceAddr}} <span class="race">Race {{if $e.RaceWrite}}write{{else}}read{{end}} @ {{printf "0x%08X" $e.RaceAddr}}</span><br>
       {{- end -}}
-      {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}</span>
+      {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}
+        {{- if $e.CreatorID}} in goroutine {{$e.CreatorID}}{{end -}}
+      </span>
       {{- end -}}
       {{template "RenderCalls" $e.Signature.Stack}}
     {{- end -}}

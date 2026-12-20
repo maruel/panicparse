@@ -442,6 +442,11 @@ var types = map[string]struct {
 			s.Pànic()
 		},
 	},
+
+	"goroutine_creators": {
+		"one function starts goroutines from two goroutines before panicking",
+		panicGoroutineCreators,
+	},
 }
 
 func usage() {
@@ -976,3 +981,30 @@ func recurse494() { recurse493() }
 func recurse495() { recurse494() }
 func recurse496() { recurse495() }
 func recurse497() { recurse496() }
+
+// panicGoroutineCreators starts two goroutines that each start two goroutines
+// with spawnSleepers, then panics.
+func panicGoroutineCreators() {
+	var started sync.WaitGroup
+	for range 2 {
+		started.Add(1)
+		go func() {
+			spawnSleepers(&started)
+			started.Done()
+			time.Sleep(time.Minute)
+		}()
+	}
+	started.Wait()
+	panicint(42)
+}
+
+// spawnSleepers starts two goroutines that sleep.
+func spawnSleepers(started *sync.WaitGroup) {
+	for range 2 {
+		started.Add(1)
+		go func() {
+			started.Done()
+			time.Sleep(time.Minute)
+		}()
+	}
+}
