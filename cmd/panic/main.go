@@ -276,288 +276,6 @@ func panicRaceUnaligned() {
 }
 */
 
-//
-
-// types is all the supported types of panics.
-//
-// Keep the list sorted.
-//
-// TODO(maruel): Figure out a way to reliably trigger "(scan)" output:
-// - disable automatic GC with runtime.SetGCPercent(-1)
-// - a goroutine with a large number of items in the stack
-// - large heap to make the scanning process slow enough
-// - trigger a manual GC with go runtime.GC()
-// - panic in the meantime
-// This would still not be deterministic.
-//
-// TODO(maruel): Figure out a way to reliably trigger sleep output.
-var types = map[string]struct {
-	desc string
-	f    func()
-}{
-	"args_elided": {
-		"too many args in stack line, causing the call arguments to be elided",
-		func() {
-			panicArgsElided(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-		},
-	},
-
-	"chan_receive": {
-		"goroutine blocked on <-c",
-		func() {
-			c := make(chan bool)
-			go func() {
-				<-c
-				<-c
-			}()
-			c <- true
-			panic(42)
-		},
-	},
-
-	"chan_send": {
-		"goroutine blocked on c<-",
-		func() {
-			c := make(chan bool)
-			go func() {
-				c <- true
-				c <- true
-			}()
-			<-c
-			panic(42)
-		},
-	},
-
-	"chan_struct": {
-		"panic with an empty chan struct{} as a parameter",
-		func() {
-			panicChanStruct(nil)
-		},
-	},
-
-	"float": {
-		"panic(4.2)",
-		func() {
-			panicfloat64(4.2)
-		},
-	},
-
-	"goroutine_1": {
-		"panic in one goroutine",
-		func() {
-			go func() {
-				panicint(42)
-			}()
-			time.Sleep(time.Minute)
-		},
-	},
-
-	"goroutine_100": {
-		"start 100 goroutines before panicking",
-		func() {
-			var wg sync.WaitGroup
-			for range 100 {
-				wg.Add(1)
-				go func() {
-					wg.Done()
-					time.Sleep(time.Minute)
-				}()
-			}
-			wg.Wait()
-			panicint(42)
-		},
-	},
-
-	"goroutine_ancestors": {
-		"goroutine_creators that also prints the stacks of the creators",
-		panicGoroutineAncestors,
-	},
-
-	"goroutine_creators": {
-		"one function starts goroutines from two goroutines before panicking",
-		panicGoroutineCreators,
-	},
-
-	"goroutine_dedupe_pointers": {
-		"start 100 goroutines with different pointers before panicking",
-		func() {
-			var wg sync.WaitGroup
-			for range 100 {
-				wg.Add(1)
-				go func(_ *int) {
-					wg.Done()
-					time.Sleep(time.Minute)
-				}(new(int))
-			}
-			wg.Wait()
-			panicint(42)
-		},
-	},
-
-	"goroutine_labels": {
-		"goroutines with runtime/pprof labels that need quoting",
-		panicGoroutineLabels,
-	},
-
-	"int": {
-		"panic(42)",
-		func() {
-			panicint(42)
-		},
-	},
-
-	"locked": {
-		"thread locked goroutine via runtime.LockOSThread()",
-		func() {
-			runtime.LockOSThread()
-			panic(42)
-		},
-	},
-
-	"other": {
-		"panics with other package in the call stack, with both exported and unexpected functions",
-		func() {
-			internal.Callback(func() {
-				panic("allo")
-			})
-		},
-	},
-
-	"asleep": {
-		"panics with 'all goroutines are asleep - deadlock'",
-		func() {
-			// When built with the race detector, this hangs. I suspect this is due
-			// because the race detector starts a separate goroutine which causes
-			// checkdead() to not trigger. See checkdead() in src/runtime/proc.go.
-			// https://github.com/golang/go/issues/20588
-			//
-			// Repro:
-			//   go install -race github.com/maruel/panicparse/v2/cmd/panic; panic asleep
-			var mu sync.Mutex
-			mu.Lock()
-			mu.Lock()
-		},
-	},
-
-	"race": {
-		"cause a crash by race detector",
-		panicRace,
-	},
-
-	/* TODO(maruel): This is not detected!
-	"race_unaligned": {
-		"cause a crash by race detector with unaligned access",
-		panicRaceUnaligned,
-	},
-	*/
-
-	"stack_cut_off": {
-		"recursive calls with too many call lines in traceback, causing higher up calls to missing",
-		func() {
-			// Observed limit is 99.
-			// src/runtime/runtime2.go:const _TracebackMaxFrames = 100
-			recurse(100)
-		},
-	},
-
-	"stack_cut_off_named": {
-		"named calls with too many call lines in traceback, causing higher up calls to missing",
-		func() {
-			// The tool has difficulty with very deep static calls during linking.
-			// See https://github.com/golang/go/issues/51814
-			recurse497()
-		},
-	},
-
-	"simple": {
-		// This is not used for real, here for documentation.
-		"skip the map for a shorter stack trace",
-		func() {},
-	},
-
-	"slice_str": {
-		"panic([]string{\"allo\"}) with cap=2",
-		func() {
-			a := make([]string, 1, 2)
-			a[0] = "allo"
-			panicslicestr(a)
-		},
-	},
-
-	"stdlib": {
-		"panics with stdlib in the call stack, with both exported and unexpected functions",
-		func() {
-			strings.FieldsFunc("a", func(rune) bool {
-				panic("allo")
-			})
-		},
-	},
-
-	"stdlib_and_other": {
-		"panics with both other and stdlib packages in the call stack",
-		func() {
-			strings.FieldsFunc("a", func(rune) bool {
-				internal.Callback(func() {
-					panic("allo")
-				})
-				return false
-			})
-		},
-	},
-
-	"str": {
-		"panic(\"allo\")",
-		func() {
-			panicstr("allo")
-		},
-	},
-
-	"mismatched": {
-		"mismatched package and directory names",
-		func() {
-			correct.Panic()
-		},
-	},
-
-	"utf8": {
-		"non-ascii package, struct and method names",
-		func() {
-			s := ùtf8.Strùct{}
-			s.Pànic()
-		},
-	},
-}
-
-func usage() {
-	t := `usage: panic <way>
-
-This tool is meant to be used with pp to test different parsing scenarios and
-ensure output on different version of the Go toolchain can be successfully
-parsed.
-
-Set GOTRACEBACK before running this tool to see how it affects the panic output.
-
-Built with: ` + runtime.Version() + `
-
-Select the way to panic:
-`
-	_, _ = io.WriteString(stdErr, t)
-	names := make([]string, 0, len(types))
-	m := 0
-	for n := range types {
-		names = append(names, n)
-		if i := len(n); i > m {
-			m = i
-		}
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		_, _ = fmt.Fprintf(stdErr, "- %-*s  %s\n", m, n, types[n].desc)
-	}
-}
-
-//
-
 func recurse00()  { panic("the end") }
 func recurse01()  { recurse00() }
 func recurse02()  { recurse01() }
@@ -1060,3 +778,283 @@ func recurse494() { recurse493() }
 func recurse495() { recurse494() }
 func recurse496() { recurse495() }
 func recurse497() { recurse496() }
+
+//
+
+// types is all the supported types of panics.
+//
+// Keep the list sorted.
+//
+// TODO(maruel): Figure out a way to reliably trigger "(scan)" output:
+// - disable automatic GC with runtime.SetGCPercent(-1)
+// - a goroutine with a large number of items in the stack
+// - large heap to make the scanning process slow enough
+// - trigger a manual GC with go runtime.GC()
+// - panic in the meantime
+// This would still not be deterministic.
+//
+// TODO(maruel): Figure out a way to reliably trigger sleep output.
+var types = map[string]struct {
+	desc string
+	f    func()
+}{
+	"args_elided": {
+		"too many args in stack line, causing the call arguments to be elided",
+		func() {
+			panicArgsElided(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+		},
+	},
+
+	"asleep": {
+		"panics with 'all goroutines are asleep - deadlock'",
+		func() {
+			// When built with the race detector, this hangs. I suspect this is due
+			// because the race detector starts a separate goroutine which causes
+			// checkdead() to not trigger. See checkdead() in src/runtime/proc.go.
+			// https://github.com/golang/go/issues/20588
+			//
+			// Repro:
+			//   go install -race github.com/maruel/panicparse/v2/cmd/panic; panic asleep
+			var mu sync.Mutex
+			mu.Lock()
+			mu.Lock()
+		},
+	},
+
+	"chan_receive": {
+		"goroutine blocked on <-c",
+		func() {
+			c := make(chan bool)
+			go func() {
+				<-c
+				<-c
+			}()
+			c <- true
+			panic(42)
+		},
+	},
+
+	"chan_send": {
+		"goroutine blocked on c<-",
+		func() {
+			c := make(chan bool)
+			go func() {
+				c <- true
+				c <- true
+			}()
+			<-c
+			panic(42)
+		},
+	},
+
+	"chan_struct": {
+		"panic with an empty chan struct{} as a parameter",
+		func() {
+			panicChanStruct(nil)
+		},
+	},
+
+	"float": {
+		"panic(4.2)",
+		func() {
+			panicfloat64(4.2)
+		},
+	},
+
+	"goroutine_1": {
+		"panic in one goroutine",
+		func() {
+			go func() {
+				panicint(42)
+			}()
+			time.Sleep(time.Minute)
+		},
+	},
+
+	"goroutine_100": {
+		"start 100 goroutines before panicking",
+		func() {
+			var wg sync.WaitGroup
+			for range 100 {
+				wg.Add(1)
+				go func() {
+					wg.Done()
+					time.Sleep(time.Minute)
+				}()
+			}
+			wg.Wait()
+			panicint(42)
+		},
+	},
+
+	"goroutine_ancestors": {
+		"goroutine_creators that also prints the stacks of the creators",
+		panicGoroutineAncestors,
+	},
+
+	"goroutine_creators": {
+		"one function starts goroutines from two goroutines before panicking",
+		panicGoroutineCreators,
+	},
+
+	"goroutine_dedupe_pointers": {
+		"start 100 goroutines with different pointers before panicking",
+		func() {
+			var wg sync.WaitGroup
+			for range 100 {
+				wg.Add(1)
+				go func(_ *int) {
+					wg.Done()
+					time.Sleep(time.Minute)
+				}(new(int))
+			}
+			wg.Wait()
+			panicint(42)
+		},
+	},
+
+	"goroutine_labels": {
+		"goroutines with runtime/pprof labels that need quoting",
+		panicGoroutineLabels,
+	},
+
+	"int": {
+		"panic(42)",
+		func() {
+			panicint(42)
+		},
+	},
+
+	"locked": {
+		"thread locked goroutine via runtime.LockOSThread()",
+		func() {
+			runtime.LockOSThread()
+			panic(42)
+		},
+	},
+
+	"mismatched": {
+		"mismatched package and directory names",
+		func() {
+			correct.Panic()
+		},
+	},
+
+	"other": {
+		"panics with other package in the call stack, with both exported and unexpected functions",
+		func() {
+			internal.Callback(func() {
+				panic("allo")
+			})
+		},
+	},
+
+	"race": {
+		"cause a crash by race detector",
+		panicRace,
+	},
+
+	/* TODO(maruel): This is not detected!
+	"race_unaligned": {
+		"cause a crash by race detector with unaligned access",
+		panicRaceUnaligned,
+	},
+	*/
+
+	"simple": {
+		// This is not used for real, here for documentation.
+		"skip the map for a shorter stack trace",
+		func() {},
+	},
+
+	"slice_str": {
+		"panic([]string{\"allo\"}) with cap=2",
+		func() {
+			a := make([]string, 1, 2)
+			a[0] = "allo"
+			panicslicestr(a)
+		},
+	},
+
+	"stack_cut_off": {
+		"recursive calls with too many call lines in traceback, causing the middle ones to be elided",
+		func() {
+			// The runtime prints the 50 innermost and 50 outermost frames; see
+			// tracebackInnerFrames in src/runtime/traceback.go.
+			recurse(100)
+		},
+	},
+
+	"stack_cut_off_named": {
+		"named calls with too many call lines in traceback, causing the middle ones to be elided",
+		func() {
+			// The tool has difficulty with very deep static calls during linking.
+			// See https://github.com/golang/go/issues/51814
+			recurse497()
+		},
+	},
+
+	"stdlib": {
+		"panics with stdlib in the call stack, with both exported and unexpected functions",
+		func() {
+			strings.FieldsFunc("a", func(rune) bool {
+				panic("allo")
+			})
+		},
+	},
+
+	"stdlib_and_other": {
+		"panics with both other and stdlib packages in the call stack",
+		func() {
+			strings.FieldsFunc("a", func(rune) bool {
+				internal.Callback(func() {
+					panic("allo")
+				})
+				return false
+			})
+		},
+	},
+
+	"str": {
+		"panic(\"allo\")",
+		func() {
+			panicstr("allo")
+		},
+	},
+
+	"utf8": {
+		"non-ascii package, struct and method names",
+		func() {
+			s := ùtf8.Strùct{}
+			s.Pànic()
+		},
+	},
+}
+
+func usage() {
+	t := `usage: panic <way>
+
+This tool is meant to be used with pp to test different parsing scenarios and
+ensure output on different version of the Go toolchain can be successfully
+parsed.
+
+Set GOTRACEBACK before running this tool to see how it affects the panic output.
+
+Built with: ` + runtime.Version() + `
+
+Select the way to panic:
+`
+	_, _ = io.WriteString(stdErr, t)
+	names := make([]string, 0, len(types))
+	m := 0
+	for n := range types {
+		names = append(names, n)
+		if i := len(n); i > m {
+			m = i
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		_, _ = fmt.Fprintf(stdErr, "- %-*s  %s\n", m, n, types[n].desc)
+	}
+}

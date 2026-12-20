@@ -43,7 +43,7 @@ func TestCalcBucketsLengths(t *testing.T) {
 			{
 				Stack: stack.Stack{
 					Calls: []stack.Call{
-						newCallLocal("main.func·001", stack.Args{}, "/home/user/go/src/foo/baz.go", 123),
+						newCallLocal("main.main.func1", stack.Args{}, "/home/user/go/src/foo/baz.go", 123),
 					},
 				},
 				IDs:   []int{},
@@ -77,45 +77,6 @@ func TestCalcBucketsLengths(t *testing.T) {
 	srcLen, pkgLen = calcBucketsLengths(&a, basePath)
 	compareInt(t, len("spawn.go:1234"), srcLen)
 	compareInt(t, len("barbaz"), pkgLen)
-}
-
-func TestBucketHeader(t *testing.T) {
-	t.Parallel()
-	b := stack.Bucket{
-		State: "chan receive",
-		CreatedBy: stack.Stack{
-			Calls: []stack.Call{
-				newCallLocal("main.mainImpl", stack.Args{}, "/home/user/go/src/github.com/foo/bar/baz.go", 74),
-			},
-		},
-		SleepMax: 6,
-		SleepMin: 2,
-		IDs:      []int{1, 2},
-		First:    true,
-	}
-	// When printing, it prints the remote path, not the transposed local path.
-	compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ /home/user/go/src/github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, fullPath, true))
-	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ /home/user/go/src/github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, fullPath, false))
-	compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, relPath, true))
-	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, relPath, false))
-	compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, true))
-	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
-	b.CreatorIDs = []int{1}
-	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in goroutine 1 @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
-	b.CreatorIDs = []int{1, 3}
-	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
-	b.Labels = []stack.Label{{Key: "k", Value: "v"}}
-	compareString(t, "C2: chan receive [2~6 minutes] {k: v}D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
-
-	b = stack.Bucket{
-		State:    "b0rked",
-		SleepMax: 6,
-		SleepMin: 6,
-		Locked:   true,
-		IDs:      []int{},
-		First:    true,
-	}
-	compareString(t, "C0: b0rked [6 minutes] [locked]A\n", testPalette.BucketHeader(&b, basePath, false))
 }
 
 func TestPalette(t *testing.T) {
@@ -156,105 +117,124 @@ func TestPalette(t *testing.T) {
 		compareString(t, want, testPalette.BucketAncestors(&b, len("baz.go:206"), len("main"), basePath))
 		compareString(t, "", testPalette.BucketAncestors(&stack.Bucket{}, 0, 0, basePath))
 	})
-}
-
-func TestGoroutineHeader(t *testing.T) {
-	t.Parallel()
-	g := stack.Goroutine{
-		State: "chan receive",
-		CreatedBy: stack.Stack{
-			Calls: []stack.Call{
-				newCallLocal("main.mainImpl", stack.Args{}, "/home/user/go/src/github.com/foo/bar/baz.go", 74),
-			},
-		},
-		ID:        8,
-		CreatorID: 3,
-	}
-	compareString(t, "C8: chan receiveD [Created by main.mainImpl in goroutine 3 @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
-	g.CreatorID = 0
-	compareString(t, "C8: chan receiveD [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
-	g.Labels = []stack.Label{{Key: "a b", Value: "x\ny"}, {Key: "empty"}}
-	compareString(t, "C8: chan receive {\"a b\": \"x\\ny\", empty: \"\"}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
-	// The label set is cut to 60 runes.
-	g.Labels = []stack.Label{{Key: "k", Value: strings.Repeat("é", 70)}}
-	compareString(t, "C8: chan receive {k: \""+strings.Repeat("é", 53)+"…}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
-}
-
-func TestStackLines(t *testing.T) {
-	t.Parallel()
-	asm := newCallLocal("runtime.asmcgocall", stack.Args{}, "/goroot/src/runtime/asm_amd64.s", 970)
-	asm.Func = stack.Func{Complete: "runtime.asmcgocall", Name: "runtime.asmcgocall"}
-	asm.PC = 0x47e043
-	s := &stack.Stack{
-		Calls: []stack.Call{
-			{PC: 0x485981},
-			{Func: stack.Func{Complete: "clock_nanosleep", Name: "clock_nanosleep"}, PC: 0x703ac533bb79},
-			asm,
-			newCallLocal(
-				"runtime.Epollwait",
-				stack.Args{
-					Values: []stack.Arg{
-						{Value: 4},
-						{Value: 0x7fff671c7118},
-						{Value: 0xffffffff00000080},
-						{},
-						{Value: 0xffffffff0028c1be},
-						{},
-						{},
-						{},
-						{},
-						{},
-					},
-					Elided: true,
+	t.Run("BucketHeader", func(t *testing.T) {
+		t.Parallel()
+		b := stack.Bucket{
+			State: "chan receive",
+			CreatedBy: stack.Stack{
+				Calls: []stack.Call{
+					newCallLocal("main.mainImpl", stack.Args{}, "/home/user/go/src/github.com/foo/bar/baz.go", 74),
 				},
-				"/goroot/src/runtime/sys_linux_amd64.s",
-				400),
-			newCallLocal(
-				"runtime.netpoll",
-				stack.Args{Values: []stack.Arg{{Value: 0x901b01}, {}}},
-				"/goroot/src/runtime/netpoll_epoll.go",
-				68),
-			newCallLocal(
-				"main.Main",
-				stack.Args{Values: []stack.Arg{{Value: 0xc208012000}}},
-				"/home/user/go/src/main.go",
-				1472),
-			newCallLocal(
-				"foo.OtherExported",
-				stack.Args{},
-				"/home/user/go/src/foo/bar.go",
-				1575),
-			newCallLocal(
-				"foo.otherPrivate",
-				stack.Args{},
-				"/home/user/go/src/foo/bar.go",
-				10),
-		},
-		Elided: true,
-	}
-	// When printing, it prints the remote path, not the transposed local path.
-	want := "" +
-		"    E           F           Hnon-Go functionR pc=0x485981A\n" +
-		"    E           F           Hclock_nanosleepR pc=0x703ac533bb79A\n" +
-		"    E           F/goroot/src/runtime/asm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
-		"    Eruntime    F/goroot/src/runtime/sys_linux_amd64.s:400 QEpollwaitR(4, 0x7fff671c7118, 0xffffffff00000080, 0, 0xffffffff0028c1be, 0, 0, 0, 0, 0, ...)A\n" +
-		"    Eruntime    F/goroot/src/runtime/netpoll_epoll.go:68 PnetpollR(0x901b01, 0)A\n" +
-		"    Emain       F/home/user/go/src/main.go:1472 GMainR(0xc208012000)A\n" +
-		"    Efoo        F/home/user/go/src/foo/bar.go:1575 MOtherExportedR()A\n" +
-		"    Efoo        F/home/user/go/src/foo/bar.go:10 LotherPrivateR()A\n" +
-		"    (...)\n"
-	compareString(t, want, testPalette.StackLines(s, 10, 10, fullPath))
-	want = "" +
-		"    E           F           Hnon-Go functionR pc=0x485981A\n" +
-		"    E           F           Hclock_nanosleepR pc=0x703ac533bb79A\n" +
-		"    E           Fasm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
-		"    Eruntime    Fsys_linux_amd64.s:400 QEpollwaitR(4, 0x7fff671c7118, 0xffffffff00000080, 0, 0xffffffff0028c1be, 0, 0, 0, 0, 0, ...)A\n" +
-		"    Eruntime    Fnetpoll_epoll.go:68 PnetpollR(0x901b01, 0)A\n" +
-		"    Emain       Fmain.go:1472 GMainR(0xc208012000)A\n" +
-		"    Efoo        Fbar.go:1575 MOtherExportedR()A\n" +
-		"    Efoo        Fbar.go:10  LotherPrivateR()A\n" +
-		"    (...)\n"
-	compareString(t, want, testPalette.StackLines(s, 10, 10, basePath))
+			},
+			SleepMax: 6,
+			SleepMin: 2,
+			IDs:      []int{1, 2},
+			First:    true,
+		}
+		// When printing, it prints the remote path, not the transposed local path.
+		compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ /home/user/go/src/github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, fullPath, true))
+		compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ /home/user/go/src/github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, fullPath, false))
+		compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, relPath, true))
+		compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ github.com/foo/bar/baz.go:74]A\n", testPalette.BucketHeader(&b, relPath, false))
+		compareString(t, "B2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, true))
+		compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+		b.CreatorIDs = []int{1}
+		compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in goroutine 1 @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+		b.CreatorIDs = []int{1, 3}
+		compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+		b.Labels = []stack.Label{{Key: "k", Value: "v"}}
+		compareString(t, "C2: chan receive [2~6 minutes] {k: v}D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+
+		b = stack.Bucket{
+			State:    "b0rked",
+			SleepMax: 6,
+			SleepMin: 6,
+			Locked:   true,
+			IDs:      []int{},
+			First:    true,
+		}
+		compareString(t, "C0: b0rked [6 minutes] [locked]A\n", testPalette.BucketHeader(&b, basePath, false))
+	})
+	t.Run("GoroutineHeader", func(t *testing.T) {
+		t.Parallel()
+		g := stack.Goroutine{
+			State: "chan receive",
+			CreatedBy: stack.Stack{
+				Calls: []stack.Call{
+					newCallLocal("main.mainImpl", stack.Args{}, "/home/user/go/src/github.com/foo/bar/baz.go", 74),
+				},
+			},
+			ID:        8,
+			CreatorID: 3,
+		}
+		compareString(t, "C8: chan receiveD [Created by main.mainImpl in goroutine 3 @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+		g.CreatorID = 0
+		compareString(t, "C8: chan receiveD [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+		g.Labels = []stack.Label{{Key: "a b", Value: "x\ny"}, {Key: "empty"}}
+		compareString(t, "C8: chan receive {\"a b\": \"x\\ny\", empty: \"\"}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+		// The label set is cut to 60 runes.
+		g.Labels = []stack.Label{{Key: "k", Value: strings.Repeat("é", 70)}}
+		compareString(t, "C8: chan receive {k: \""+strings.Repeat("é", 53)+"…}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+	})
+	t.Run("StackLines", func(t *testing.T) {
+		t.Parallel()
+		// The frames are copied from go1.27.5 captures: cgo frames, then a
+		// GOPATH mode build with -gcflags=all=-l.
+		asm := newCallLocal("runtime.asmcgocall", stack.Args{}, "/goroot/src/runtime/asm_amd64.s", 970)
+		asm.Func = stack.Func{Complete: "runtime.asmcgocall", Name: "runtime.asmcgocall"}
+		asm.PC = 0x47e043
+		aggregate := func(v ...uint64) stack.Arg {
+			a := stack.Arg{IsAggregate: true}
+			for _, x := range v {
+				a.Fields.Values = append(a.Fields.Values, stack.Arg{Value: x})
+			}
+			return a
+		}
+		s := &stack.Stack{
+			Calls: []stack.Call{
+				{PC: 0x485981},
+				{Func: stack.Func{Complete: "clock_nanosleep", Name: "clock_nanosleep"}, PC: 0x723a331a8b79},
+				asm,
+				newCallLocal(
+					"reflect.Value.Set",
+					stack.Args{Values: []stack.Arg{aggregate(0x53a8a0, 0x58cb6a0f0, 0x41f085), aggregate(0x53a660, 0x4a3838, 0x41d7bc)}},
+					"/goroot/src/reflect/value.go",
+					2171),
+				newCallLocal(
+					"foo.otherPrivate",
+					stack.Args{
+						Values: []stack.Arg{{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5}, {Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10}},
+						Elided: true,
+					},
+					"/home/user/go/src/foo/bar.go",
+					11),
+				newCallLocal("foo.OtherExported", stack.Args{}, "/home/user/go/src/foo/bar.go", 6),
+				newCallLocal("main.Main", stack.Args{Values: []stack.Arg{{Value: 0x58cb5c1e0}}}, "/home/user/go/src/app/main.go", 11),
+			},
+			Elided: true,
+		}
+		// When printing, it prints the remote path, not the transposed local path.
+		want := "" +
+			"    E           F           Hnon-Go functionR pc=0x485981A\n" +
+			"    E           F           Hclock_nanosleepR pc=0x723a331a8b79A\n" +
+			"    E           F/goroot/src/runtime/asm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
+			"    Ereflect    F/goroot/src/reflect/value.go:2171 QValue.SetR({0x53a8a0, 0x58cb6a0f0, 0x41f085}, {0x53a660, 0x4a3838, 0x41d7bc})A\n" +
+			"    Efoo        F/home/user/go/src/foo/bar.go:11 LotherPrivateR(1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, ...)A\n" +
+			"    Efoo        F/home/user/go/src/foo/bar.go:6 MOtherExportedR()A\n" +
+			"    Emain       F/home/user/go/src/app/main.go:11 GMainR(0x58cb5c1e0)A\n" +
+			"    (...)\n"
+		compareString(t, want, testPalette.StackLines(s, 10, 10, fullPath))
+		want = "" +
+			"    E           F           Hnon-Go functionR pc=0x485981A\n" +
+			"    E           F           Hclock_nanosleepR pc=0x723a331a8b79A\n" +
+			"    E           Fasm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
+			"    Ereflect    Fvalue.go:2171 QValue.SetR({0x53a8a0, 0x58cb6a0f0, 0x41f085}, {0x53a660, 0x4a3838, 0x41d7bc})A\n" +
+			"    Efoo        Fbar.go:11  LotherPrivateR(1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, ...)A\n" +
+			"    Efoo        Fbar.go:6   MOtherExportedR()A\n" +
+			"    Emain       Fmain.go:11 GMainR(0x58cb5c1e0)A\n" +
+			"    (...)\n"
+		compareString(t, want, testPalette.StackLines(s, 10, 10, basePath))
+	})
 }
 
 //

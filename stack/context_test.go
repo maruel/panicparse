@@ -2,7 +2,7 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
-// Tests snapshot scanning, module paths, source roots, and panic integration.
+// Tests snapshot scanning, grouping, source analysis, module paths, and panics.
 
 package stack
 
@@ -14,6 +14,7 @@ import (
 	"go/build"
 	"io"
 	"maps"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path"
@@ -28,2629 +29,3016 @@ import (
 	"github.com/maruel/panicparse/v2/internal/internaltest"
 )
 
-func TestScanSnapshotErr(t *testing.T) {
+func TestScanSnapshot(t *testing.T) {
 	t.Parallel()
-	data := []*Opts{
-		nil,
-		{LocalGOROOT: "\\"},
-		{LocalGOPATHs: []string{"\\"}},
-	}
-	for _, opts := range data {
-		if _, _, err := ScanSnapshot(&bytes.Buffer{}, io.Discard, opts); err == nil {
-			t.Fatal("expected error")
+	t.Run("Err", func(t *testing.T) {
+		t.Parallel()
+		data := []*Opts{
+			nil,
+			{LocalGOROOT: "\\"},
+			{LocalGOPATHs: []string{"\\"}},
 		}
-	}
-}
+		for _, opts := range data {
+			if _, _, err := ScanSnapshot(&bytes.Buffer{}, io.Discard, opts); err == nil {
+				t.Fatal("expected error")
+			}
+		}
+	})
+	t.Run("Synthetic", func(t *testing.T) {
+		t.Parallel()
+		// stale returns ptr64(v, name) marked as possibly stale.
+		stale := func(v uint64, name string) Arg {
+			a := ptr64(v, name)
+			a.IsInaccurate = true
+			return a
+		}
+		// Captured from go1.27.5: calls from main, stdlib and a third party
+		// module whose last path element holds a dot.
+		reflectPanic := []string{
+			"panic: reflect.Set: value of type string is not assignable to type int",
+			"",
+			"goroutine 1 [running]:",
+			"reflect.Value.assignTo({0x547468?, 0x499660?, 0x356d2090ed98?}, {0x490fd4, 0xb}, 0x5476a8, 0x0)",
+			"\t/goroot/src/reflect/value.go:3256 +0x288",
+			"reflect.Value.Set({0x5476a8?, 0x356d208600e8?, 0x356d2090ee38?}, {0x547468?, 0x499660?, 0x13?})",
+			"\t/goroot/src/reflect/value.go:2171 +0xe6",
+			"gopkg.in/yaml%2ev2.handleErr(0x75c1050fbda0?)",
+			"\t/gopath/pkg/mod/gopkg.in/yaml.v2@v2.4.0/yaml.go:8 +0x72",
+			"gopkg.in/yaml%2ev2.Unmarshal()",
+			"\t/gopath/pkg/mod/gopkg.in/yaml.v2@v2.4.0/yaml.go:13 +0x1e",
+			"main.main()",
+			"\t/gopath/src/probe/main.go:26 +0x325",
+			"",
+		}
+		reflectWant := []*Goroutine{
+			{
+				State: "running",
+				Stack: Stack{
+					Calls: []Call{
+						newCall(
+							"reflect.Value.assignTo",
+							Args{Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{
+									{Value: 0x547468, Name: "#2", IsPtr: true, IsInaccurate: true},
+									{Value: 0x499660, Name: "#1", IsPtr: true, IsInaccurate: true},
+									stale(0x356d2090ed98, ""),
+								}}},
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x490fd4, IsPtr: true}, {Value: 0xb}}}},
+								{Value: 0x5476a8, Name: "#3", IsPtr: true},
+								{},
+							}},
+							"/goroot/src/reflect/value.go",
+							3256),
+						newCall(
+							"reflect.Value.Set",
+							Args{Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{
+									{Value: 0x5476a8, Name: "#3", IsPtr: true, IsInaccurate: true},
+									stale(0x356d208600e8, ""),
+									stale(0x356d2090ee38, ""),
+								}}},
+								{IsAggregate: true, Fields: Args{Values: []Arg{
+									{Value: 0x547468, Name: "#2", IsPtr: true, IsInaccurate: true},
+									{Value: 0x499660, Name: "#1", IsPtr: true, IsInaccurate: true},
+									{Value: 0x13, IsInaccurate: true},
+								}}},
+							}},
+							"/goroot/src/reflect/value.go",
+							2171),
+						newCall(
+							"gopkg.in/yaml%2ev2.handleErr",
+							Args{Values: []Arg{stale(0x75c1050fbda0, "")}},
+							"/gopath/pkg/mod/gopkg.in/yaml.v2@v2.4.0/yaml.go",
+							8),
+						newCall(
+							"gopkg.in/yaml%2ev2.Unmarshal",
+							Args{},
+							"/gopath/pkg/mod/gopkg.in/yaml.v2@v2.4.0/yaml.go",
+							13),
+						newCall("main.main", Args{}, "/gopath/src/probe/main.go", 26),
+					},
+				},
+				ID:    1,
+				First: true,
+			},
+		}
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			data := []struct {
+				name   string
+				in     []string
+				prefix string
+				suffix string
+				// eof is set when ScanSnapshot consumes all of the input.
+				eof  bool
+				want []*Goroutine
+			}{
+				{
+					name: "Nothing",
+					eof:  true,
+				},
 
-func TestScanSnapshotSynthetic(t *testing.T) {
-	t.Parallel()
-	data := []struct {
-		name   string
-		in     []string
-		prefix string
-		suffix string
-		err    error
-		want   []*Goroutine
-	}{
-		{
-			name: "Nothing",
-			err:  io.EOF,
-		},
-		{
-			name:   "NothingEmpty",
-			in:     make([]string, 111),
-			prefix: strings.Repeat("\n", 110),
-			err:    io.EOF,
-		},
-		{
-			name:   "NothingLong",
-			in:     []string{strings.Repeat("a", bufio.MaxScanTokenSize+10)},
-			prefix: strings.Repeat("a", bufio.MaxScanTokenSize+10),
-			err:    io.EOF,
-		},
+				{
+					name:   "NothingEmpty",
+					in:     make([]string, 111),
+					prefix: strings.Repeat("\n", 110),
+					eof:    true,
+				},
 
-		// One call from main, one from stdlib, one from third party.
-		// Create a long first line that will be ignored. It is to guard against
-		// https://github.com/maruel/panicparse/issues/17.
-		{
-			name: "long,main,stdlib,third",
-			in: []string{
-				strings.Repeat("a", bufio.MaxScanTokenSize+1),
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek()",
-				" ??:0 +0x6d",
-				"gopkg.in/yaml%2ev2.handleErr(0x433b20)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"reflect.Value.assignTo(0x570860, 0x803f3e0, 0x15)",
-				"\t/goroot/src/reflect/value.go:2125 +0x368",
-				"main.main()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:428 +0x27",
-				"",
-			},
-			prefix: strings.Repeat("a", bufio.MaxScanTokenSize+1) + "\npanic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
 				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek",
-								Args{}, "??", 0),
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x433b20, IsPtr: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-							newCall(
-								"reflect.Value.assignTo",
-								Args{Values: []Arg{{Value: 0x570860, IsPtr: true}, {Value: 0x803f3e0, IsPtr: true}, {Value: 0x15}}},
-								"/goroot/src/reflect/value.go",
-								2125),
-							newCall(
-								"main.main",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								428),
-						},
-					},
-					ID:    1,
-					First: true,
+					name:   "NothingLong",
+					in:     []string{strings.Repeat("a", bufio.MaxScanTokenSize+10)},
+					prefix: strings.Repeat("a", bufio.MaxScanTokenSize+10),
+					eof:    true,
 				},
-			},
-		},
 
-		{
-			name: "LongWait",
-			in: []string{
-				"panic: bleh",
-				"",
-				"goroutine 1 [chan send, 100 minutes]:",
-				"gopkg.in/yaml%2ev2.handleErr(0x433b20)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"",
-				"goroutine 2 [chan send, locked to thread]:",
-				"gopkg.in/yaml%2ev2.handleErr(0x8033b21)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"",
-				"goroutine 3 [chan send, 101 minutes, locked to thread]:",
-				"gopkg.in/yaml%2ev2.handleErr(0x8033b22)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"",
-			},
-			prefix: "panic: bleh\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
+				// A long first line is ignored. It is to guard against
+				// https://github.com/maruel/panicparse/issues/17.
 				{
-					State:    "chan send",
-					SleepMin: 100,
-					SleepMax: 100,
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x433b20, IsPtr: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-						},
-					},
-					ID:    1,
-					First: true,
+					name:   "long,main,stdlib,third",
+					in:     append([]string{strings.Repeat("a", bufio.MaxScanTokenSize+1)}, reflectPanic...),
+					prefix: strings.Repeat("a", bufio.MaxScanTokenSize+1) + "\npanic: reflect.Set: value of type string is not assignable to type int\n\n",
+					eof:    true,
+					want:   reflectWant,
 				},
-				{
-					State:  "chan send",
-					Locked: true,
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x8033b21, Name: "#1", IsPtr: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-						},
-					},
-					ID: 2,
-				},
-				{
-					State:    "chan send",
-					SleepMin: 101,
-					SleepMax: 101,
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x8033b22, Name: "#2", IsPtr: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-						},
-					},
-					Locked: true,
-					ID:     3,
-				},
-			},
-		},
 
-		{
-			name: "Labels",
-			in: []string{
-				"panic: ooh",
-				"",
-				"goroutine 1 [running] {: , key: value, \"a b\": \"c}:\\\"\\\\\\n\\x00\\xff\\u00e9\\U0001f600\"}:",
-				"main.main()",
-				"\t/gopath/src/foo/main.go:7 +0x25",
-				"",
-			},
-			prefix: "panic: ooh\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
 				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+					name: "LongWait",
+					in: []string{
+						"panic: bleh",
+						"",
+						"goroutine 1 [chan send, 100 minutes]:",
+						"gopkg.in/yaml%2ev2.handleErr(0x433b20)",
+						"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
+						"",
+						"goroutine 2 [chan send, locked to thread]:",
+						"gopkg.in/yaml%2ev2.handleErr(0x8033b21)",
+						"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
+						"",
+						"goroutine 3 [chan send, 101 minutes, locked to thread]:",
+						"gopkg.in/yaml%2ev2.handleErr(0x8033b22)",
+						"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
+						"",
+					},
+					prefix: "panic: bleh\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State:    "chan send",
+							SleepMin: 100,
+							SleepMax: 100,
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"gopkg.in/yaml%2ev2.handleErr",
+										Args{Values: []Arg{{Value: 0x433b20, IsPtr: true}}},
+										"/gopath/src/gopkg.in/yaml.v2/yaml.go",
+										153),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+						{
+							State:  "chan send",
+							Locked: true,
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"gopkg.in/yaml%2ev2.handleErr",
+										Args{Values: []Arg{{Value: 0x8033b21, Name: "#1", IsPtr: true}}},
+										"/gopath/src/gopkg.in/yaml.v2/yaml.go",
+										153),
+								},
+							},
+							ID: 2,
+						},
+						{
+							State:    "chan send",
+							SleepMin: 101,
+							SleepMax: 101,
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"gopkg.in/yaml%2ev2.handleErr",
+										Args{Values: []Arg{{Value: 0x8033b22, Name: "#2", IsPtr: true}}},
+										"/gopath/src/gopkg.in/yaml.v2/yaml.go",
+										153),
+								},
+							},
+							Locked: true,
+							ID:     3,
 						},
 					},
-					ID:     1,
-					Labels: []Label{{}, {Key: "key", Value: "value"}, {Key: "a b", Value: "c}:\"\\\n\x00\xffé😀"}},
-					First:  true,
 				},
-			},
-		},
-		{
-			name: "LabelsSystem",
-			in: []string{
-				"goroutine 1 gp=0xc000002380 m=0 mp=0x5965c0 [sleep, 5 minutes, locked to thread] {a: b}:",
-				"main.main()",
-				"\t/gopath/src/foo/main.go:7 +0x25",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State:    "sleep",
-					SleepMin: 5,
-					SleepMax: 5,
-					Locked:   true,
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
-						},
-					},
-					ID:     1,
-					Labels: []Label{{Key: "a", Value: "b"}},
-					First:  true,
-				},
-			},
-		},
-		{
-			name: "Labels126",
-			in: []string{
-				"goroutine 1 [sleep, 5 minutes labels:{\"\": \"\", \"brack]et\": \"{x: y}\"}]:",
-				"main.main()",
-				"\t/gopath/src/foo/main.go:7 +0x25",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State:    "sleep",
-					SleepMin: 5,
-					SleepMax: 5,
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
-						},
-					},
-					ID:     1,
-					Labels: []Label{{}, {Key: "brack]et", Value: "{x: y}"}},
-					First:  true,
-				},
-			},
-		},
-		{
-			// A malformed label set makes the line not a goroutine header.
-			name: "LabelsMalformed",
-			in: []string{
-				"goroutine 1 [running] {}:",
-				"goroutine 1 [running] {a b}:",
-				"goroutine 1 [running] {a: b,}:",
-				"goroutine 1 [running] {a: b, }:",
-				"goroutine 1 [running] {a:b}:",
-				"goroutine 1 [running] {\"a: b}:",
-				"goroutine 1 [running] {\"\\q\": b}:",
-				"goroutine 1 [running] {a: b} {c: d}:",
-				"goroutine 1 [running] {a-b: c}:",
-				"goroutine 1 [running labels:{a: b}]:",
-				"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:",
-				"goroutine 1 [running labels:{}]:",
-				"",
-			},
-			prefix: "goroutine 1 [running] {}:\n" +
-				"goroutine 1 [running] {a b}:\n" +
-				"goroutine 1 [running] {a: b,}:\n" +
-				"goroutine 1 [running] {a: b, }:\n" +
-				"goroutine 1 [running] {a:b}:\n" +
-				"goroutine 1 [running] {\"a: b}:\n" +
-				"goroutine 1 [running] {\"\\q\": b}:\n" +
-				"goroutine 1 [running] {a: b} {c: d}:\n" +
-				"goroutine 1 [running] {a-b: c}:\n" +
-				"goroutine 1 [running labels:{a: b}]:\n" +
-				"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:\n" +
-				"goroutine 1 [running labels:{}]:\n",
-			err: io.EOF,
-		},
 
-		{
-			name: "Assembly",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 16 [garbage collection]:",
-				"runtime.switchtoM()",
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0 pc=0x5007be",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
 				{
-					State: "garbage collection",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"runtime.switchtoM",
-								Args{},
-								"/goroot/src/runtime/asm_amd64.s",
-								198),
+					name: "Labels",
+					in: []string{
+						"panic: ooh",
+						"",
+						"goroutine 1 [running] {: , key: value, \"a b\": \"c}:\\\"\\\\\\n\\x00\\xff\\u00e9\\U0001f600\"}:",
+						"main.main()",
+						"\t/gopath/src/foo/main.go:7 +0x25",
+						"",
+					},
+					prefix: "panic: ooh\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+								},
+							},
+							ID:     1,
+							Labels: []Label{{}, {Key: "key", Value: "value"}, {Key: "a b", Value: "c}:\"\\\n\x00\xffé😀"}},
+							First:  true,
 						},
 					},
-					ID:    16,
-					First: true,
 				},
-			},
-		},
 
-		{
-			name: "LineErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890\n",
-			err:    errors.New("failed to parse int on line: \"/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890\""),
-			want: []*Goroutine{
 				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+					name: "LabelsSystem",
+					in: []string{
+						"goroutine 1 gp=0xc000002380 m=0 mp=0x5965c0 [sleep, 5 minutes, locked to thread] {a: b}:",
+						"main.main()",
+						"\t/gopath/src/foo/main.go:7 +0x25",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:    "sleep",
+							SleepMin: 5,
+							SleepMax: 5,
+							Locked:   true,
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+								},
+							},
+							ID:     1,
+							Labels: []Label{{Key: "a", Value: "b"}},
+							First:  true,
 						},
 					},
-					ID:    1,
-					First: true,
 				},
-			},
-		},
 
-		{
-			name: "CreatedErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1",
-				"created by testing.RunTests",
-				"\t/goroot/src/testing/testing.go:123456789012345678901 +0xa8b",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "\t/goroot/src/testing/testing.go:123456789012345678901 +0xa8b\n",
-			err:    errors.New("failed to parse int on line: \"/goroot/src/testing/testing.go:123456789012345678901 +0xa8b\""),
-			want: []*Goroutine{
 				{
-					State:     "running",
-					CreatedBy: Stack{Calls: []Call{newCall("testing.RunTests", Args{}, "", 0)}},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack/stack.recurseType",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								1),
+					name: "Labels126",
+					in: []string{
+						"goroutine 1 [sleep, 5 minutes labels:{\"\": \"\", \"brack]et\": \"{x: y}\"}]:",
+						"main.main()",
+						"\t/gopath/src/foo/main.go:7 +0x25",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:    "sleep",
+							SleepMin: 5,
+							SleepMax: 5,
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+								},
+							},
+							ID:     1,
+							Labels: []Label{{}, {Key: "brack]et", Value: "{x: y}"}},
+							First:  true,
 						},
 					},
-					ID:    1,
-					First: true,
 				},
-			},
-		},
 
-		{
-			name: "ValueErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType(123456789012345678901)",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "github.com/maruel/panicparse/stack/stack.recurseType(123456789012345678901)\n" +
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9\n",
-			err: errors.New("failed to parse int on line: \"github.com/maruel/panicparse/stack/stack.recurseType(123456789012345678901)\""),
-			want: []*Goroutine{
 				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+					// A malformed label set makes the line not a goroutine header.
+					name: "LabelsMalformed",
+					in: []string{
+						"goroutine 1 [running] {}:",
+						"goroutine 1 [running] {a b}:",
+						"goroutine 1 [running] {a: b,}:",
+						"goroutine 1 [running] {a: b, }:",
+						"goroutine 1 [running] {a:b}:",
+						"goroutine 1 [running] {\"a: b}:",
+						"goroutine 1 [running] {\"\\q\": b}:",
+						"goroutine 1 [running] {a: b} {c: d}:",
+						"goroutine 1 [running] {a-b: c}:",
+						"goroutine 1 [running labels:{a: b}]:",
+						"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:",
+						"goroutine 1 [running labels:{}]:",
+						"",
+					},
+					prefix: "goroutine 1 [running] {}:\n" +
+						"goroutine 1 [running] {a b}:\n" +
+						"goroutine 1 [running] {a: b,}:\n" +
+						"goroutine 1 [running] {a: b, }:\n" +
+						"goroutine 1 [running] {a:b}:\n" +
+						"goroutine 1 [running] {\"a: b}:\n" +
+						"goroutine 1 [running] {\"\\q\": b}:\n" +
+						"goroutine 1 [running] {a: b} {c: d}:\n" +
+						"goroutine 1 [running] {a-b: c}:\n" +
+						"goroutine 1 [running labels:{a: b}]:\n" +
+						"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:\n" +
+						"goroutine 1 [running labels:{}]:\n",
+					eof: true,
+				},
+
+				// Captured from go1.27.5 with GOTRACEBACK=system: a goroutine that has not
+				// started yet is at the entry of its function, so the runtime prints no
+				// offset.
+				{
+					name: "Assembly",
+					in: []string{
+						"goroutine 18 gp=0x185d68a901e0 m=nil [runnable]:",
+						"main.notStarted()",
+						"\t/gopath/src/probe/main.go:12 fp=0x185d6899afe0 sp=0x185d6899afd8 pc=0x48f6a0",
+						"runtime.goexit({})",
+						"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x185d6899afe8 sp=0x185d6899afe0 pc=0x47fec1",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:28 +0x42f",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "runnable",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 28)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.notStarted", Args{}, "/gopath/src/probe/main.go", 12),
+									newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+								},
+							},
+							ID:        18,
+							CreatorID: 1,
+							First:     true,
 						},
 					},
-					ID:    1,
-					First: true,
 				},
-			},
-		},
 
-		{
-			name: "MaxNestingDepth",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}}})",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
 				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack/stack.recurseType",
-								Args{
-									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{IsAggregate: true, Fields: Args{
+					name: "MaxNestingDepth",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}}})",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack/stack.recurseType",
+										Args{
 											Values: []Arg{{IsAggregate: true, Fields: Args{
 												Values: []Arg{{IsAggregate: true, Fields: Args{
 													Values: []Arg{{IsAggregate: true, Fields: Args{
-														Elided: true,
+														Values: []Arg{{IsAggregate: true, Fields: Args{
+															Values: []Arg{{IsAggregate: true, Fields: Args{
+																Elided: true,
+															}}},
+														}}},
 													}}},
 												}}},
 											}}},
-										}}},
-									}}},
+										},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										9),
 								},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								9),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "MaxNestingDepthExceededErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})\n" +
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9\n",
-			err: errors.New("nested aggregate-typed arguments exceeded depth limit on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "UnmatchedOpeningCurlyBracketErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})\n" +
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9\n",
-			err: errors.New("unmatched opening curly bracket on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "UnmatchedClosingCurlyBracketErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})\n" +
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9\n",
-			err: errors.New("unmatched closing curly bracket on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "InconsistentIndent",
-			in: []string{
-				"  goroutine 1 [running]:",
-				"  github.com/maruel/panicparse/stack/stack.recurseType()",
-				" \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1",
-				"",
-			},
-			suffix: " \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1\n",
-			err:    errors.New(`inconsistent indentation: " \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1", expected "  "`),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "OrderErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 16 [garbage collection]:",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"runtime.switchtoM()",
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0 pc=0x5007be",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6\n" +
-				"runtime.switchtoM()\n" +
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0 pc=0x5007be\n",
-			err: errors.New("expected a function after a goroutine header, got: \"/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6\""),
-			want: []*Goroutine{
-				{
-					State: "garbage collection",
-					ID:    16,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "Elided",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 16 [garbage collection]:",
-				"github.com/maruel/panicparse/stack/stack.recurseType(0x9a3ec70, 0x8062580, 0x9a3e818, 0x50a820, 0x803a8a0)",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:53 +0x845 fp=0xc20cfc66d8 sp=0xc20cfc6470 pc=0x5007be",
-				"...5 frames elided...",
-				"created by testing.RunTests",
-				"\t/goroot/src/testing/testing.go:555 +0xa8b",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "garbage collection",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"testing.RunTests",
-								Args{},
-								"/goroot/src/testing/testing.go",
-								555),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack/stack.recurseType",
-								Args{
-									Values: []Arg{
-										{Value: 0x9a3ec70, IsPtr: true},
-										{Value: 0x8062580, IsPtr: true},
-										{Value: 0x9a3e818, IsPtr: true},
-										{Value: 0x50a820, IsPtr: true},
-										{Value: 0x803a8a0, IsPtr: true},
-									},
-								},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								53),
-						},
-						Elided: true,
-					},
-					ID:    16,
-					First: true,
-				},
-			},
-		},
-
-		// The runtime prints this marker only after the frames of an ancestor.
-		{
-			name: "AdditionalFramesElidedInStack",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.f()",
-				"\t/gopath/src/probe/main.go:10 +0x1d",
-				"...additional frames elided...",
-				"main.main()",
-				"\t/gopath/src/probe/main.go:20 +0x1d",
-				"",
-			},
-			suffix: "...additional frames elided...\nmain.main()\n\t/gopath/src/probe/main.go:20 +0x1d\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{newCall("main.f", Args{}, "/gopath/src/probe/main.go", 10)},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "Syscall",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 5 [syscall]:",
-				"runtime.notetsleepg(0x918100, 0xffffffffffffffff, 0x1)",
-				"\t/goroot/src/runtime/lock_futex.go:201 +0x52 fp=0xc208018f68 sp=0xc208018f40 pc=0x5007be",
-				"runtime.signal_recv(0x0)",
-				"\t/goroot/src/runtime/sigqueue.go:109 +0x135 fp=0xc208018fa0 sp=0xc208018f68 pc=0x5007be",
-				"os/signal.loop()",
-				"\t/goroot/src/os/signal/signal_unix.go:21 +0x1f fp=0xc208018fe0 sp=0xc208018fa0 pc=0x5007be",
-				"runtime.goexit()",
-				"\t/goroot/src/runtime/asm_amd64.s:2232 +0x1 fp=0xc208018fe8 sp=0xc208018fe0 pc=0x5007be",
-				"created by os/signal.init·1",
-				"\t/goroot/src/os/signal/signal_unix.go:27 +0x35",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "syscall",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"os/signal.init·1",
-								Args{},
-								"/goroot/src/os/signal/signal_unix.go",
-								27),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"runtime.notetsleepg",
-								Args{
-									Values: []Arg{
-										{Value: 0x918100, IsPtr: true},
-										{Value: 0xffffffffffffffff},
-										{Value: 0x1},
-									},
-								},
-								"/goroot/src/runtime/lock_futex.go",
-								201),
-							newCall(
-								"runtime.signal_recv",
-								Args{Values: []Arg{{}}},
-								"/goroot/src/runtime/sigqueue.go",
-								109),
-							newCall(
-								"os/signal.loop",
-								Args{},
-								"/goroot/src/os/signal/signal_unix.go",
-								21),
-							newCall(
-								"runtime.goexit",
-								Args{},
-								"/goroot/src/runtime/asm_amd64.s",
-								2232),
-						},
-					},
-					ID:    5,
-					First: true,
-				},
-			},
-		},
-
-		// Captured from a cgo program crashing in C with a cgo traceback and no
-		// symbolizer registered with runtime.SetCgoTraceback.
-		{
-			name: "CgoNoSymbolizer",
-			in: []string{
-				"SIGSEGV: segmentation violation",
-				"PC=0x485c3e m=0 sigcode=1 addr=0x0",
-				"signal arrived during cgo execution",
-				"",
-				"goroutine 1 gp=0x1e3b459581e0 m=0 mp=0x5597a0 [syscall]:",
-				"non-Go function at pc=0x485981",
-				"non-Go function at pc=0x485a47",
-				"non-Go function at pc=0x486245",
-				"non-Go function at pc=0x78aff7a95d6f",
-				"non-Go function at pc=0x485c3e",
-				"non-Go function at pc=0x485c5b",
-				"non-Go function at pc=0x485874",
-				"non-Go function at pc=0x47e043",
-				"runtime.cgocall(0x48584b, 0x1e3b459fbe88)",
-				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x1e3b459fbe60 sp=0x1e3b459fbe28 pc=0x4777ab",
-				"main._Cfunc_crashC(0x1)",
-				"\t_cgo_gotypes.go:82 +0x45 fp=0x1e3b459fbe88 sp=0x1e3b459fbe60 pc=0x485425",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7 fp=0x1e3b459fbeb8 sp=0x1e3b459fbe88 pc=0x4855c7",
-				"runtime.main()",
-				"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x1e3b459fbfe0 sp=0x1e3b459fbeb8 pc=0x447b27",
-				"runtime.goexit({})",
-				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x1e3b459fbfe8 sp=0x1e3b459fbfe0 pc=0x47e2a1",
-				"",
-			},
-			prefix: "SIGSEGV: segmentation violation\nPC=0x485c3e m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "syscall",
-					Stack: Stack{
-						Calls: []Call{
-							{PC: 0x485981},
-							{PC: 0x485a47},
-							{PC: 0x486245},
-							{PC: 0x78aff7a95d6f},
-							{PC: 0x485c3e},
-							{PC: 0x485c5b},
-							{PC: 0x485874},
-							{PC: 0x47e043},
-							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48584b, IsPtr: true}, ptr64(0x1e3b459fbe88, "")}}, "/goroot/src/runtime/cgocall.go", 167),
-							newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 1}}}, "_cgo_gotypes.go", 82),
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
-							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// Captured from a goroutine blocked in a Go function called from C, with
-		// a cgo context and traceback and no symbolizer.
-		{
-			name: "CgoNoSymbolizerCallback",
-			in: []string{
-				"goroutine 7 [sleep, locked to thread]:",
-				"time.Sleep(0x174876e800)",
-				"\t/goroot/src/runtime/time.go:368 +0x165",
-				"main.goBlock(...)",
-				"\t/src/cgprobe/main.go:32",
-				"non-Go function at pc=0x485ce7",
-				"non-Go function at pc=0x48615e",
-				"non-Go function at pc=0x485a29",
-				"non-Go function at pc=0x485f9e",
-				"non-Go function at pc=0x485faa",
-				"non-Go function at pc=0x485b0b",
-				"non-Go function at pc=0x47e043",
-				"main._Cfunc_callBlock()",
-				"\t_cgo_gotypes.go:62 +0x3a",
-				"created by main.main in goroutine 1",
-				"\t/src/cgprobe/main.go:59 +0x1d9",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State:  "sleep",
-					Locked: true,
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 59)},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
-							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 32),
-							{PC: 0x485ce7},
-							{PC: 0x48615e},
-							{PC: 0x485a29},
-							{PC: 0x485f9e},
-							{PC: 0x485faa},
-							{PC: 0x485b0b},
-							{PC: 0x47e043},
-							newCall("main._Cfunc_callBlock", Args{}, "_cgo_gotypes.go", 62),
-						},
-					},
-					ID:        7,
-					CreatorID: 1,
-					First:     true,
-				},
-			},
-		},
-
-		// Captured from a cgo program crashing in C called from Go called from C,
-		// with a cgo context, traceback and a symbolizer that returns some names
-		// with parentheses, as the runtime asks a symbolizer to.
-		{
-			name: "CgoSymbolizer",
-			in: []string{
-				"SIGSEGV: segmentation violation",
-				"PC=0x4865e5 m=0 sigcode=1 addr=0x0",
-				"signal arrived during cgo execution",
-				"",
-				"goroutine 1 gp=0x365e2c0181e0 m=0 mp=0x55b840 [syscall, locked to thread]:",
-				"collect",
-				"\t/src/cgprobe/c.c:54 pc=0x486310",
-				"cgTraceback",
-				"\t/src/cgprobe/c.c:73 pc=0x4863d6",
-				"x_cgo_callers",
-				"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
-				"non-Go function",
-				"\tpc=0x79cad0101d6f",
-				"ns::bar()",
-				"\t/src/cgprobe/c.c:115 pc=0x4865e5",
-				"ns::foo(int)",
-				"\t/src/cgprobe/c.c:116 pc=0x486602",
-				"_cgo_02303fd3a117_Cfunc_crashC",
-				"\t/tmp/go-build/cgo-gcc-prolog:96 pc=0x486164",
-				"runtime.asmcgocall",
-				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
-				"runtime.cgocall(0x48613b, 0x365e2c0bbcb0)",
-				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x365e2c0bbc88 sp=0x365e2c0bbc50 pc=0x4777ab",
-				"main._Cfunc_crashC(0x2)",
-				"\t_cgo_gotypes.go:106 +0x45 fp=0x365e2c0bbcb0 sp=0x365e2c0bbc88 pc=0x485a05",
-				"main.goCrash(...)",
-				"\t/src/cgprobe/main.go:38",
-				"_cgoexp_02303fd3a117_goCrash(0x0?)",
-				"\t_cgo_gotypes.go:151 +0x1b fp=0x365e2c0bbcd0 sp=0x365e2c0bbcb0 pc=0x485f1b",
-				"runtime.cgocallbackg1(0x485f00, 0x7ffe88df7387, 0x22e4090)",
-				"\t/goroot/src/runtime/cgocall.go:474 +0x2f5 fp=0x365e2c0bbd88 sp=0x365e2c0bbcd0 pc=0x413415",
-				"runtime.cgocallbackg(0x485f00, 0x7ffe88df7387, 0x22e4090)",
-				"\t/goroot/src/runtime/cgocall.go:362 +0x12c fp=0x365e2c0bbdf0 sp=0x365e2c0bbd88 pc=0x41304c",
-				"runtime.cgocallback(0x365e2c0bbe50, 0x4777d5, 0x4860ef)",
-				"\t/goroot/src/runtime/asm_amd64.s:1130 +0xc5 fp=0x365e2c0bbe18 sp=0x365e2c0bbdf0 pc=0x47e245",
-				"cgContext",
-				"\t/src/cgprobe/c.c:63 pc=0x486376",
-				"_cgo_wait_runtime_init_done",
-				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
-				"goCrash",
-				"\t/tmp/go-build/_cgo_export.c:60 pc=0x486055",
-				"operator()(int) const",
-				"\t/src/cgprobe/c.c:130 pc=0x48665d",
-				"f(char const*, ...)",
-				"\t/src/cgprobe/c.c:131 pc=0x486669",
-				"_cgo_02303fd3a117_Cfunc_callCrash",
-				"\t/tmp/go-build/cgo-gcc-prolog:57 pc=0x4860ff",
-				"runtime.asmcgocall",
-				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
-				"runtime.systemstack_switch()",
-				"\t/goroot/src/runtime/asm_amd64.s:481 +0x8 fp=0x365e2c0bbe28 sp=0x365e2c0bbe18 pc=0x47c848",
-				"runtime.cgocall(0x4860ef, 0x365e2c0bbe88)",
-				"\t/goroot/src/runtime/cgocall.go:185 +0x75 fp=0x365e2c0bbe60 sp=0x365e2c0bbe28 pc=0x4777d5",
-				"main._Cfunc_callCrash()",
-				"\t_cgo_gotypes.go:73 +0x3a fp=0x365e2c0bbe88 sp=0x365e2c0bbe60 pc=0x48589a",
-				"main.main()",
-				"\t/src/cgprobe/main.go:72 +0x190 fp=0x365e2c0bbeb8 sp=0x365e2c0bbe88 pc=0x485cb0",
-				"runtime.main()",
-				"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x365e2c0bbfe0 sp=0x365e2c0bbeb8 pc=0x447b27",
-				"runtime.goexit({})",
-				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x365e2c0bbfe8 sp=0x365e2c0bbfe0 pc=0x47e381",
-				"",
-			},
-			prefix: "SIGSEGV: segmentation violation\nPC=0x4865e5 m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State:  "syscall",
-					Locked: true,
-					Stack: Stack{
-						Calls: []Call{
-							newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
-							newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
-							newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
-							{PC: 0x79cad0101d6f},
-							newCCall("ns::bar()", "/src/cgprobe/c.c", 115, 0x4865e5),
-							newCCall("ns::foo(int)", "/src/cgprobe/c.c", 116, 0x486602),
-							newCCall("_cgo_02303fd3a117_Cfunc_crashC", "/tmp/go-build/cgo-gcc-prolog", 96, 0x486164),
-							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
-							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48613b, IsPtr: true}, ptr64(0x365e2c0bbcb0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
-							newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 2}}}, "_cgo_gotypes.go", 106),
-							newCall("main.goCrash", Args{Elided: true}, "/src/cgprobe/main.go", 38),
-							newCall("_cgoexp_02303fd3a117_goCrash", Args{Values: []Arg{{IsInaccurate: true}}}, "_cgo_gotypes.go", 151),
-							newCall("runtime.cgocallbackg1", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 474),
-							newCall("runtime.cgocallbackg", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 362),
-							newCall("runtime.cgocallback", Args{Values: []Arg{ptr64(0x365e2c0bbe50, ""), {Value: 0x4777d5, IsPtr: true}, {Value: 0x4860ef, Name: "#2", IsPtr: true}}}, "/goroot/src/runtime/asm_amd64.s", 1130),
-							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
-							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
-							newCCall("goCrash", "/tmp/go-build/_cgo_export.c", 60, 0x486055),
-							newCCall("operator()(int) const", "/src/cgprobe/c.c", 130, 0x48665d),
-							newCCall("f(char const*, ...)", "/src/cgprobe/c.c", 131, 0x486669),
-							newCCall("_cgo_02303fd3a117_Cfunc_callCrash", "/tmp/go-build/cgo-gcc-prolog", 57, 0x4860ff),
-							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
-							newCall("runtime.systemstack_switch", Args{}, "/goroot/src/runtime/asm_amd64.s", 481),
-							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x4860ef, Name: "#2", IsPtr: true}, ptr64(0x365e2c0bbe88, "")}}, "/goroot/src/runtime/cgocall.go", 185),
-							newCall("main._Cfunc_callCrash", Args{}, "_cgo_gotypes.go", 73),
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 72),
-							newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
-							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// Captured: a name that looks like a Go call, and one with "(...)".
-		{
-			name: "CgoSymbolizerGoLookingName",
-			in: []string{
-				"goroutine 20 gp=0x31c538114b40 m=0 mp=0x55b840 [syscall]:",
-				"collect",
-				"\t/src/cgprobe/c.c:54 pc=0x486310",
-				"cgTraceback",
-				"\t/src/cgprobe/c.c:73 pc=0x4863d6",
-				"x_cgo_callers",
-				"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
-				"non-Go function",
-				"\tpc=0x723a3310cd6f",
-				"non-Go function",
-				"\tpc=0x723a331675ae",
-				"non-Go function",
-				"\tpc=0x723a3315c227",
-				"clock_nanosleep",
-				"\tpc=0x723a331a8b79",
-				"nanosleep",
-				"\tpc=0x723a331b3f72",
-				"sleep",
-				"\tpc=0x723a331c5867",
-				"pkg.F(0x1, 0x2)",
-				"\t/src/cgprobe/c.c:118 pc=0x486615",
-				"g(...)",
-				"\t/src/cgprobe/c.c:119 pc=0x486621",
-				"_cgo_02303fd3a117_Cfunc_sleepC",
-				"\t/tmp/go-build/cgo-gcc-prolog:108 pc=0x486192",
-				"runtime.asmcgocall",
-				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
-				"runtime.cgocall(0x486182, 0x31c5380d57d0)",
-				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x31c5380d57a8 sp=0x31c5380d5770 pc=0x4777ab",
-				"main._Cfunc_sleepC()",
-				"\t_cgo_gotypes.go:119 +0x3a fp=0x31c5380d57d0 sp=0x31c5380d57a8 pc=0x485a9a",
-				"main.main.gowrap2()",
-				"\t/src/cgprobe/main.go:61 +0xf fp=0x31c5380d57e0 sp=0x31c5380d57d0 pc=0x485e0f",
-				"runtime.goexit({})",
-				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x31c5380d57e8 sp=0x31c5380d57e0 pc=0x47e381",
-				"created by main.main in goroutine 1",
-				"\t/src/cgprobe/main.go:61 +0x131",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State: "syscall",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 61)},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
-							newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
-							newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
-							{PC: 0x723a3310cd6f},
-							{PC: 0x723a331675ae},
-							{PC: 0x723a3315c227},
-							newCCall("clock_nanosleep", "", 0, 0x723a331a8b79),
-							newCCall("nanosleep", "", 0, 0x723a331b3f72),
-							newCCall("sleep", "", 0, 0x723a331c5867),
-							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 118, 0x486615),
-							newCCall("g(...)", "/src/cgprobe/c.c", 119, 0x486621),
-							newCCall("_cgo_02303fd3a117_Cfunc_sleepC", "/tmp/go-build/cgo-gcc-prolog", 108, 0x486192),
-							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
-							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x486182, IsPtr: true}, ptr64(0x31c5380d57d0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
-							newCall("main._Cfunc_sleepC", Args{}, "_cgo_gotypes.go", 119),
-							newCall("main.main.gowrap2", Args{}, "/src/cgprobe/main.go", 61),
-							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
-						},
-					},
-					ID:        20,
-					CreatorID: 1,
-					First:     true,
-				},
-			},
-		},
-
-		// Captured: C frames end a goroutine on a thread created in C, before the
-		// next goroutine header.
-		{
-			name: "CgoSymbolizerLastBeforeHeader",
-			in: []string{
-				"goroutine 17 [sleep, locked to thread]:",
-				"time.Sleep(0x174876e800)",
-				"\t/goroot/src/runtime/time.go:368 +0x165",
-				"main.goBlock(...)",
-				"\t/src/cgprobe/main.go:33",
-				"cgContext",
-				"\t/src/cgprobe/c.c:63 pc=0x4863d6",
-				"_cgo_wait_runtime_init_done",
-				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48689e",
-				"goBlock",
-				"\t/tmp/go-build/_cgo_export.c:44 pc=0x486069",
-				"pkg.F(0x1, 0x2)",
-				"\t/src/cgprobe/c.c:134 pc=0x4866dd",
-				"non-Go function",
-				"\tpc=0x740d85dd873a",
-				"non-Go function",
-				"\tpc=0x740d85e564f7",
-				"non-Go function",
-				"\tpc=0xffffffffffffffff",
-				"",
-				"goroutine 19 [sleep]:",
-				"time.Sleep(0x174876e800)",
-				"\t/goroot/src/runtime/time.go:368 +0x165",
-				"created by main.main in goroutine 1",
-				"\t/src/cgprobe/main.go:70 +0x235",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State:  "sleep",
-					Locked: true,
-					Stack: Stack{
-						Calls: []Call{
-							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
-							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
-							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x4863d6),
-							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48689e),
-							newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486069),
-							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x4866dd),
-							{PC: 0x740d85dd873a},
-							{PC: 0x740d85e564f7},
-							{PC: 0xffffffffffffffff},
-						},
-					},
-					ID:    17,
-					First: true,
-				},
-				{
-					State: "sleep",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 70)},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
-						},
-					},
-					ID:        19,
-					CreatorID: 1,
-				},
-			},
-		},
-
-		// Captured: C frames end the input.
-		{
-			name: "CgoSymbolizerLastBeforeEnd",
-			in: []string{
-				"goroutine 17 [sleep, locked to thread]:",
-				"time.Sleep(0x174876e800)",
-				"\t/goroot/src/runtime/time.go:368 +0x165",
-				"main.goBlock(...)",
-				"\t/src/cgprobe/main.go:33",
-				"cgContext",
-				"\t/src/cgprobe/c.c:63 pc=0x486376",
-				"_cgo_wait_runtime_init_done",
-				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
-				"goBlock",
-				"\t/tmp/go-build/_cgo_export.c:44 pc=0x486009",
-				"pkg.F(0x1, 0x2)",
-				"\t/src/cgprobe/c.c:134 pc=0x48667d",
-				"non-Go function",
-				"\tpc=0x7bf91d39e73a",
-				"non-Go function",
-				"\tpc=0x7bf91d41c4f7",
-				"non-Go function",
-				"\tpc=0xffffffffffffffff",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State:  "sleep",
-					Locked: true,
-					Stack: Stack{
-						Calls: []Call{
-							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
-							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
-							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
-							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
-							newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486009),
-							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x48667d),
-							{PC: 0x7bf91d39e73a},
-							{PC: 0x7bf91d41c4f7},
-							{PC: 0xffffffffffffffff},
-						},
-					},
-					ID:    17,
-					First: true,
-				},
-			},
-		},
-
-		// An empty name, which a symbolizer returns instead of NULL, reads as the
-		// line that ends a goroutine.
-		{
-			name: "CgoNameEmpty",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"",
-				"\t/src/cgprobe/c.c:1 pc=0x1",
-				"",
-			},
-			suffix: "\t/src/cgprobe/c.c:1 pc=0x1\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// A name starting with a tab or a space is not a function line: the runtime
-		// prints those at the start of the line, and file lines are indented.
-		{
-			name: "CgoNameLeadingTab",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"\tcrashC2",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "\tcrashC2\n\tpc=0x1\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// Any other name is kept raw.
-		{
-			name: "CgoNameTrailingSpace",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"crashC2 ",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							newCCall("crashC2 ", "", 0, 0x1),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoNameNonUTF8",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"\xff\xfe",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							newCCall("\xff\xfe", "", 0, 0x1),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoNameHeader",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"goroutine 5 [running]:",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							newCCall("goroutine 5 [running]:", "", 0, 0x1),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// A name equal to a line the runtime prints for a frame, a "created by"
-		// line or an elision line is read as that line.
-		{
-			name: "CgoNameNonGoAtPC",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"non-Go function at pc=0x1",
-				"\tpc=0x2",
-				"",
-			},
-			suffix: "\tpc=0x2\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							{PC: 0x1},
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoNameElided",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"...3 frames elided...",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "\tpc=0x1\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-						},
-						Elided: true,
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoNameCreatedBy",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"created by x",
-				"\tpc=0x1",
-				"",
-			},
-			suffix: "\tpc=0x1\n",
-			err:    errors.New("expected a file after a created line, got: \"\\tpc=0x1\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("x", Args{}, "", 0)},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// The Go and C file line grammars are disjoint; a line of neither ends the
-		// snapshot.
-		{
-			name: "CgoGoNameCFileWithOffset",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"pkg.F(0x1, 0x2)",
-				"\t/src/cgprobe/c.c:1 +0x2 pc=0x3",
-				"",
-			},
-			suffix: "\t/src/cgprobe/c.c:1 +0x2 pc=0x3\n",
-			err:    errors.New("expected a file after a function, got: \"/src/cgprobe/c.c:1 +0x2 pc=0x3\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-							newCall("pkg.F", Args{Values: []Arg{{Value: 1}, {Value: 2}}}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoCNameGoFile",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"crashC2",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"",
-			},
-			suffix: "crashC2\n\t/src/cgprobe/main.go:38 +0xe7\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoFuncNotFollowed",
-			in: []string{
-				"goroutine 1 [running]:",
-				"main.main()",
-				"\t/src/cgprobe/main.go:38 +0xe7",
-				"crashC2",
-				"exit status 2",
-				"",
-			},
-			suffix: "crashC2\nexit status 2\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 38)},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoFuncNotFollowedHeaderErr",
-			in: []string{
-				"goroutine 1 [running]:",
-				"crashC2",
-				"main.main()",
-			},
-			suffix: "crashC2\nmain.main()",
-			err:    errors.New("expected a function after a goroutine header, got: \"crashC2\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoNonGoPCErr",
-			in: []string{
-				"goroutine 1 [running]:",
-				"non-Go function at pc=0x10000000000000000",
-				"",
-			},
-			suffix: "non-Go function at pc=0x10000000000000000\n",
-			err:    errors.New("failed to parse pc on line: \"non-Go function at pc=0x10000000000000000\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoPCErr",
-			in: []string{
-				"goroutine 1 [running]:",
-				"crashC2",
-				"\t/src/cgprobe/c.c:89 pc=0x10000000000000000",
-				"",
-			},
-			suffix: "crashC2\n\t/src/cgprobe/c.c:89 pc=0x10000000000000000\n",
-			err:    errors.New("failed to parse pc on line: \"/src/cgprobe/c.c:89 pc=0x10000000000000000\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CgoLineErr",
-			in: []string{
-				"goroutine 1 [running]:",
-				"crashC2",
-				"\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e",
-				"",
-			},
-			suffix: "crashC2\n\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\n",
-			err:    errors.New("failed to parse int on line: \"/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "UnavailCreated",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 24 [running]:",
-				"\tgoroutine running on other thread; stack unavailable",
-				"created by github.com/maruel/panicparse/stack.New in goroutine 7",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.New",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								131),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
-					},
-					ID:        24,
-					CreatorID: 7,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "Unavail",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 24 [running]:",
-				"\tgoroutine running on other thread; stack unavailable",
-				"",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
-					},
-					ID:    24,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "UnavailError",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 24 [running]:",
-				"\tgoroutine running on other thread; stack unavailable",
-				"junk",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "junk",
-			err:    errors.New("expected empty line after unavailable stack, got: \"junk\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
-					},
-					ID:    24,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "NoOffset",
-			in: []string{
-				"panic: runtime error: index out of range",
-				"",
-				"goroutine 37 [runnable]:",
-				"github.com/maruel/panicparse/stack.func·002()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110",
-				"created by github.com/maruel/panicparse/stack.New",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:113 +0x43b",
-				"",
-			},
-			prefix: "panic: runtime error: index out of range\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "runnable",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.New",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								113),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.func·002",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								110),
-						},
-					},
-					ID:    37,
-					First: true,
-				},
-			},
-		},
-
-		// For coverage of scanLines.
-		{
-			name: "HeaderError",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"junk",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "junk",
-			err:    errors.New("expected a function after a goroutine header, got: \"junk\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// For coverage of scanLines.
-		{
-			name: "FileError",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack.func·002()",
-				"junk",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "junk",
-			err:    errors.New("expected a file after a function, got: \"junk\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack.func·002", Args{}, "", 0),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// For coverage of scanLines.
-		{
-			name: "Created",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack.func·002()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110",
-				"created by github.com/maruel/panicparse/stack.New",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
-				"exit status 2",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "exit status 2",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.New",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								131),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.func·002",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								110),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// For coverage of scanLines.
-		{
-			name: "CreatedError",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack.func·002()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110",
-				"created by github.com/maruel/panicparse/stack.New",
-				"junk",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "junk",
-			err:    errors.New("expected a file after a created line, got: \"junk\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall("github.com/maruel/panicparse/stack.New", Args{}, "", 0),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.func·002",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								110),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "CreatedIDErr",
-			in: []string{
-				"panic: reflect.Set: value of type",
-				"",
-				"goroutine 1 [running]:",
-				"github.com/maruel/panicparse/stack.func·002()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110",
-				"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
-				"",
-			},
-			prefix: "panic: reflect.Set: value of type\n\n",
-			suffix: "created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\n\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381\n",
-			err:    errors.New("failed to parse goroutine id on line: \"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/maruel/panicparse/stack.func·002",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								110),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// Captured from go1.27.5 with GODEBUG=tracebackancestors=2: a goroutine,
-		// its creator and the creator of its creator.
-		{
-			name: "Ancestors",
-			in: []string{
-				"panic: boom",
-				"",
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"created by main.b in goroutine 8",
-				"\t/gopath/src/probe/main.go:25 +0x1a",
-				"[originating from goroutine 8]:",
-				"main.b(...)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"created by main.a",
-				"\t/gopath/src/probe/main.go:30 +0x1a",
-				"[originating from goroutine 7]:",
-				"main.a(...)",
-				"\t/gopath/src/probe/main.go:31 +0x1a",
-				"created by main.main",
-				"\t/gopath/src/probe/main.go:44 +0xc5",
-				"",
-				"goroutine 1 [select (no cases)]:",
-				"main.main()",
-				"\t/gopath/src/probe/main.go:45 +0xca",
-				"",
-			},
-			prefix: "panic: boom\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
-					},
-					Ancestors: []Ancestor{
-						{
-							Stack: Stack{
-								Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
 							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5, frames removed around the marker.
+				{
+					name: "Elided",
+					in: []string{
+						"goroutine 6 [sleep]:",
+						"main.recurse(0x30)",
+						"\t/gopath/src/probe/main.go:20 +0x3a",
+						"...12 frames elided...",
+						"main.recurse(0x3d)",
+						"\t/gopath/src/probe/main.go:20 +0x3a",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:36 +0x558",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "sleep",
 							CreatedBy: Stack{
-								Calls: []Call{newCall("main.a", Args{}, "/gopath/src/probe/main.go", 30)},
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 36)},
 							},
-						},
-						{
-							Stack: Stack{
-								Calls: []Call{newCall("main.a", Args{Elided: true}, "/gopath/src/probe/main.go", 31)},
-							},
-							CreatedBy: Stack{
-								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 44)},
-							},
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:                 9,
-					CreatorID:          8,
-					AncestorCreatorIDs: []int{7},
-					First:              true,
-				},
-				{
-					State: "select (no cases)",
-					Stack: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 45)},
-					},
-					ID: 1,
-				},
-			},
-		},
-
-		// Captured from go1.27.5 with GODEBUG=tracebackancestors=2, 46 of the 48
-		// frames of the first ancestor removed. The runtime records 50 frames of
-		// an ancestor, then prints its marker. Goroutine 1 has no creator.
-		{
-			name: "AncestorsElided",
-			in: []string{
-				"panic: boom",
-				"",
-				"goroutine 20 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"created by main.main.func1 in goroutine 19",
-				"\t/gopath/src/probe/main.go:48 +0x1a",
-				"[originating from goroutine 19]:",
-				"main.main.func1(...)",
-				"\t/gopath/src/probe/main.go:48 +0x1a",
-				"main.recurse(...)",
-				"\t/gopath/src/probe/main.go:14 +0x1b",
-				"...additional frames elided...",
-				"created by main.main",
-				"\t/gopath/src/probe/main.go:48 +0xff",
-				"[originating from goroutine 1]:",
-				"main.main(...)",
-				"\t/gopath/src/probe/main.go:48 +0xff",
-				"",
-				"goroutine 1 [select (no cases)]:",
-				"main.main()",
-				"\t/gopath/src/probe/main.go:49 +0x105",
-				"",
-			},
-			prefix: "panic: boom\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 48)},
-					},
-					Ancestors: []Ancestor{
-						{
 							Stack: Stack{
 								Calls: []Call{
-									newCall("main.main.func1", Args{Elided: true}, "/gopath/src/probe/main.go", 48),
-									newCall("main.recurse", Args{Elided: true}, "/gopath/src/probe/main.go", 14),
+									newCall("main.recurse", Args{Values: []Arg{{Value: 0x30}}}, "/gopath/src/probe/main.go", 20),
+									newCall("main.recurse", Args{Values: []Arg{{Value: 0x3d}}}, "/gopath/src/probe/main.go", 20),
 								},
 								Elided: true,
 							},
-							CreatedBy: Stack{
-								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 48)},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// The runtime prints this marker only after the frames of an ancestor.
+				{
+					name: "AdditionalFramesElidedInStack",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.f()",
+						"\t/gopath/src/probe/main.go:10 +0x1d",
+						"...additional frames elided...",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:20 +0x1d",
+						"",
+					},
+					suffix: "...additional frames elided...\nmain.main()\n\t/gopath/src/probe/main.go:20 +0x1d\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.f", Args{}, "/gopath/src/probe/main.go", 10)},
 							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with GOTRACEBACK=system.
+				{
+					name: "Syscall",
+					in: []string{
+						"goroutine 17 gp=0x2655c12143c0 m=4 mp=0x2655c11e9008 [syscall]:",
+						"runtime.notetsleepg(0x57f9c0, 0xffffffffffffffff)",
+						"\t/goroot/src/runtime/lock_futex.go:123 +0x29 fp=0x2655c11e07a0 sp=0x2655c11e0778 pc=0x4194a9",
+						"os/signal.signal_recv()",
+						"\t/goroot/src/runtime/sigqueue.go:152 +0x98 fp=0x2655c11e07c0 sp=0x2655c11e07a0 pc=0x47bcb8",
+						"os/signal.loop()",
+						"\t/goroot/src/os/signal/signal_unix.go:23 +0x13 fp=0x2655c11e07e0 sp=0x2655c11e07c0 pc=0x4889d3",
+						"runtime.goexit({})",
+						"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x2655c11e07e8 sp=0x2655c11e07e0 pc=0x47fec1",
+						"created by os/signal.Notify.func2.1 in goroutine 1",
+						"\t/goroot/src/os/signal/signal.go:164 +0x1f",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "syscall",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("os/signal.Notify.func2.1", Args{}, "/goroot/src/os/signal/signal.go", 164)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"runtime.notetsleepg",
+										Args{Values: []Arg{{Value: 0x57f9c0, IsPtr: true}, {Value: 0xffffffffffffffff}}},
+										"/goroot/src/runtime/lock_futex.go",
+										123),
+									newCall("os/signal.signal_recv", Args{}, "/goroot/src/runtime/sigqueue.go", 152),
+									newCall("os/signal.loop", Args{}, "/goroot/src/os/signal/signal_unix.go", 23),
+									newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+								},
+							},
+							ID:        17,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured from a cgo program crashing in C with a cgo traceback and no
+				// symbolizer registered with runtime.SetCgoTraceback.
+				{
+					name: "CgoNoSymbolizer",
+					in: []string{
+						"SIGSEGV: segmentation violation",
+						"PC=0x485c3e m=0 sigcode=1 addr=0x0",
+						"signal arrived during cgo execution",
+						"",
+						"goroutine 1 gp=0x1e3b459581e0 m=0 mp=0x5597a0 [syscall]:",
+						"non-Go function at pc=0x485981",
+						"non-Go function at pc=0x485a47",
+						"non-Go function at pc=0x486245",
+						"non-Go function at pc=0x78aff7a95d6f",
+						"non-Go function at pc=0x485c3e",
+						"non-Go function at pc=0x485c5b",
+						"non-Go function at pc=0x485874",
+						"non-Go function at pc=0x47e043",
+						"runtime.cgocall(0x48584b, 0x1e3b459fbe88)",
+						"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x1e3b459fbe60 sp=0x1e3b459fbe28 pc=0x4777ab",
+						"main._Cfunc_crashC(0x1)",
+						"\t_cgo_gotypes.go:82 +0x45 fp=0x1e3b459fbe88 sp=0x1e3b459fbe60 pc=0x485425",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7 fp=0x1e3b459fbeb8 sp=0x1e3b459fbe88 pc=0x4855c7",
+						"runtime.main()",
+						"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x1e3b459fbfe0 sp=0x1e3b459fbeb8 pc=0x447b27",
+						"runtime.goexit({})",
+						"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x1e3b459fbfe8 sp=0x1e3b459fbfe0 pc=0x47e2a1",
+						"",
+					},
+					prefix: "SIGSEGV: segmentation violation\nPC=0x485c3e m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "syscall",
+							Stack: Stack{
+								Calls: []Call{
+									{PC: 0x485981},
+									{PC: 0x485a47},
+									{PC: 0x486245},
+									{PC: 0x78aff7a95d6f},
+									{PC: 0x485c3e},
+									{PC: 0x485c5b},
+									{PC: 0x485874},
+									{PC: 0x47e043},
+									newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48584b, IsPtr: true}, ptr64(0x1e3b459fbe88, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+									newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 1}}}, "_cgo_gotypes.go", 82),
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
+									newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from a goroutine blocked in a Go function called from C, with
+				// a cgo context and traceback and no symbolizer.
+				{
+					name: "CgoNoSymbolizerCallback",
+					in: []string{
+						"goroutine 7 [sleep, locked to thread]:",
+						"time.Sleep(0x174876e800)",
+						"\t/goroot/src/runtime/time.go:368 +0x165",
+						"main.goBlock(...)",
+						"\t/src/cgprobe/main.go:32",
+						"non-Go function at pc=0x485ce7",
+						"non-Go function at pc=0x48615e",
+						"non-Go function at pc=0x485a29",
+						"non-Go function at pc=0x485f9e",
+						"non-Go function at pc=0x485faa",
+						"non-Go function at pc=0x485b0b",
+						"non-Go function at pc=0x47e043",
+						"main._Cfunc_callBlock()",
+						"\t_cgo_gotypes.go:62 +0x3a",
+						"created by main.main in goroutine 1",
+						"\t/src/cgprobe/main.go:59 +0x1d9",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:  "sleep",
+							Locked: true,
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 59)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
+									newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 32),
+									{PC: 0x485ce7},
+									{PC: 0x48615e},
+									{PC: 0x485a29},
+									{PC: 0x485f9e},
+									{PC: 0x485faa},
+									{PC: 0x485b0b},
+									{PC: 0x47e043},
+									newCall("main._Cfunc_callBlock", Args{}, "_cgo_gotypes.go", 62),
+								},
+							},
+							ID:        7,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured from a cgo program crashing in C called from Go called from C,
+				// with a cgo context, traceback and a symbolizer that returns some names
+				// with parentheses, as the runtime asks a symbolizer to.
+				{
+					name: "CgoSymbolizer",
+					in: []string{
+						"SIGSEGV: segmentation violation",
+						"PC=0x4865e5 m=0 sigcode=1 addr=0x0",
+						"signal arrived during cgo execution",
+						"",
+						"goroutine 1 gp=0x365e2c0181e0 m=0 mp=0x55b840 [syscall, locked to thread]:",
+						"collect",
+						"\t/src/cgprobe/c.c:54 pc=0x486310",
+						"cgTraceback",
+						"\t/src/cgprobe/c.c:73 pc=0x4863d6",
+						"x_cgo_callers",
+						"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
+						"non-Go function",
+						"\tpc=0x79cad0101d6f",
+						"ns::bar()",
+						"\t/src/cgprobe/c.c:115 pc=0x4865e5",
+						"ns::foo(int)",
+						"\t/src/cgprobe/c.c:116 pc=0x486602",
+						"_cgo_02303fd3a117_Cfunc_crashC",
+						"\t/tmp/go-build/cgo-gcc-prolog:96 pc=0x486164",
+						"runtime.asmcgocall",
+						"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+						"runtime.cgocall(0x48613b, 0x365e2c0bbcb0)",
+						"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x365e2c0bbc88 sp=0x365e2c0bbc50 pc=0x4777ab",
+						"main._Cfunc_crashC(0x2)",
+						"\t_cgo_gotypes.go:106 +0x45 fp=0x365e2c0bbcb0 sp=0x365e2c0bbc88 pc=0x485a05",
+						"main.goCrash(...)",
+						"\t/src/cgprobe/main.go:38",
+						"_cgoexp_02303fd3a117_goCrash(0x0?)",
+						"\t_cgo_gotypes.go:151 +0x1b fp=0x365e2c0bbcd0 sp=0x365e2c0bbcb0 pc=0x485f1b",
+						"runtime.cgocallbackg1(0x485f00, 0x7ffe88df7387, 0x22e4090)",
+						"\t/goroot/src/runtime/cgocall.go:474 +0x2f5 fp=0x365e2c0bbd88 sp=0x365e2c0bbcd0 pc=0x413415",
+						"runtime.cgocallbackg(0x485f00, 0x7ffe88df7387, 0x22e4090)",
+						"\t/goroot/src/runtime/cgocall.go:362 +0x12c fp=0x365e2c0bbdf0 sp=0x365e2c0bbd88 pc=0x41304c",
+						"runtime.cgocallback(0x365e2c0bbe50, 0x4777d5, 0x4860ef)",
+						"\t/goroot/src/runtime/asm_amd64.s:1130 +0xc5 fp=0x365e2c0bbe18 sp=0x365e2c0bbdf0 pc=0x47e245",
+						"cgContext",
+						"\t/src/cgprobe/c.c:63 pc=0x486376",
+						"_cgo_wait_runtime_init_done",
+						"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
+						"goCrash",
+						"\t/tmp/go-build/_cgo_export.c:60 pc=0x486055",
+						"operator()(int) const",
+						"\t/src/cgprobe/c.c:130 pc=0x48665d",
+						"f(char const*, ...)",
+						"\t/src/cgprobe/c.c:131 pc=0x486669",
+						"_cgo_02303fd3a117_Cfunc_callCrash",
+						"\t/tmp/go-build/cgo-gcc-prolog:57 pc=0x4860ff",
+						"runtime.asmcgocall",
+						"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+						"runtime.systemstack_switch()",
+						"\t/goroot/src/runtime/asm_amd64.s:481 +0x8 fp=0x365e2c0bbe28 sp=0x365e2c0bbe18 pc=0x47c848",
+						"runtime.cgocall(0x4860ef, 0x365e2c0bbe88)",
+						"\t/goroot/src/runtime/cgocall.go:185 +0x75 fp=0x365e2c0bbe60 sp=0x365e2c0bbe28 pc=0x4777d5",
+						"main._Cfunc_callCrash()",
+						"\t_cgo_gotypes.go:73 +0x3a fp=0x365e2c0bbe88 sp=0x365e2c0bbe60 pc=0x48589a",
+						"main.main()",
+						"\t/src/cgprobe/main.go:72 +0x190 fp=0x365e2c0bbeb8 sp=0x365e2c0bbe88 pc=0x485cb0",
+						"runtime.main()",
+						"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x365e2c0bbfe0 sp=0x365e2c0bbeb8 pc=0x447b27",
+						"runtime.goexit({})",
+						"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x365e2c0bbfe8 sp=0x365e2c0bbfe0 pc=0x47e381",
+						"",
+					},
+					prefix: "SIGSEGV: segmentation violation\nPC=0x4865e5 m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State:  "syscall",
+							Locked: true,
+							Stack: Stack{
+								Calls: []Call{
+									newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
+									newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
+									newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
+									{PC: 0x79cad0101d6f},
+									newCCall("ns::bar()", "/src/cgprobe/c.c", 115, 0x4865e5),
+									newCCall("ns::foo(int)", "/src/cgprobe/c.c", 116, 0x486602),
+									newCCall("_cgo_02303fd3a117_Cfunc_crashC", "/tmp/go-build/cgo-gcc-prolog", 96, 0x486164),
+									newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+									newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48613b, IsPtr: true}, ptr64(0x365e2c0bbcb0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+									newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 2}}}, "_cgo_gotypes.go", 106),
+									newCall("main.goCrash", Args{Elided: true}, "/src/cgprobe/main.go", 38),
+									newCall("_cgoexp_02303fd3a117_goCrash", Args{Values: []Arg{{IsInaccurate: true}}}, "_cgo_gotypes.go", 151),
+									newCall("runtime.cgocallbackg1", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 474),
+									newCall("runtime.cgocallbackg", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 362),
+									newCall("runtime.cgocallback", Args{Values: []Arg{ptr64(0x365e2c0bbe50, ""), {Value: 0x4777d5, IsPtr: true}, {Value: 0x4860ef, Name: "#2", IsPtr: true}}}, "/goroot/src/runtime/asm_amd64.s", 1130),
+									newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
+									newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
+									newCCall("goCrash", "/tmp/go-build/_cgo_export.c", 60, 0x486055),
+									newCCall("operator()(int) const", "/src/cgprobe/c.c", 130, 0x48665d),
+									newCCall("f(char const*, ...)", "/src/cgprobe/c.c", 131, 0x486669),
+									newCCall("_cgo_02303fd3a117_Cfunc_callCrash", "/tmp/go-build/cgo-gcc-prolog", 57, 0x4860ff),
+									newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+									newCall("runtime.systemstack_switch", Args{}, "/goroot/src/runtime/asm_amd64.s", 481),
+									newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x4860ef, Name: "#2", IsPtr: true}, ptr64(0x365e2c0bbe88, "")}}, "/goroot/src/runtime/cgocall.go", 185),
+									newCall("main._Cfunc_callCrash", Args{}, "_cgo_gotypes.go", 73),
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 72),
+									newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
+									newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured: a name that looks like a Go call, and one with "(...)".
+				{
+					name: "CgoSymbolizerGoLookingName",
+					in: []string{
+						"goroutine 20 gp=0x31c538114b40 m=0 mp=0x55b840 [syscall]:",
+						"collect",
+						"\t/src/cgprobe/c.c:54 pc=0x486310",
+						"cgTraceback",
+						"\t/src/cgprobe/c.c:73 pc=0x4863d6",
+						"x_cgo_callers",
+						"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
+						"non-Go function",
+						"\tpc=0x723a3310cd6f",
+						"non-Go function",
+						"\tpc=0x723a331675ae",
+						"non-Go function",
+						"\tpc=0x723a3315c227",
+						"clock_nanosleep",
+						"\tpc=0x723a331a8b79",
+						"nanosleep",
+						"\tpc=0x723a331b3f72",
+						"sleep",
+						"\tpc=0x723a331c5867",
+						"pkg.F(0x1, 0x2)",
+						"\t/src/cgprobe/c.c:118 pc=0x486615",
+						"g(...)",
+						"\t/src/cgprobe/c.c:119 pc=0x486621",
+						"_cgo_02303fd3a117_Cfunc_sleepC",
+						"\t/tmp/go-build/cgo-gcc-prolog:108 pc=0x486192",
+						"runtime.asmcgocall",
+						"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+						"runtime.cgocall(0x486182, 0x31c5380d57d0)",
+						"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x31c5380d57a8 sp=0x31c5380d5770 pc=0x4777ab",
+						"main._Cfunc_sleepC()",
+						"\t_cgo_gotypes.go:119 +0x3a fp=0x31c5380d57d0 sp=0x31c5380d57a8 pc=0x485a9a",
+						"main.main.gowrap2()",
+						"\t/src/cgprobe/main.go:61 +0xf fp=0x31c5380d57e0 sp=0x31c5380d57d0 pc=0x485e0f",
+						"runtime.goexit({})",
+						"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x31c5380d57e8 sp=0x31c5380d57e0 pc=0x47e381",
+						"created by main.main in goroutine 1",
+						"\t/src/cgprobe/main.go:61 +0x131",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "syscall",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 61)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
+									newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
+									newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
+									{PC: 0x723a3310cd6f},
+									{PC: 0x723a331675ae},
+									{PC: 0x723a3315c227},
+									newCCall("clock_nanosleep", "", 0, 0x723a331a8b79),
+									newCCall("nanosleep", "", 0, 0x723a331b3f72),
+									newCCall("sleep", "", 0, 0x723a331c5867),
+									newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 118, 0x486615),
+									newCCall("g(...)", "/src/cgprobe/c.c", 119, 0x486621),
+									newCCall("_cgo_02303fd3a117_Cfunc_sleepC", "/tmp/go-build/cgo-gcc-prolog", 108, 0x486192),
+									newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+									newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x486182, IsPtr: true}, ptr64(0x31c5380d57d0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+									newCall("main._Cfunc_sleepC", Args{}, "_cgo_gotypes.go", 119),
+									newCall("main.main.gowrap2", Args{}, "/src/cgprobe/main.go", 61),
+									newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+								},
+							},
+							ID:        20,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured: C frames end a goroutine on a thread created in C, before the
+				// next goroutine header.
+				{
+					name: "CgoSymbolizerLastBeforeHeader",
+					in: []string{
+						"goroutine 17 [sleep, locked to thread]:",
+						"time.Sleep(0x174876e800)",
+						"\t/goroot/src/runtime/time.go:368 +0x165",
+						"main.goBlock(...)",
+						"\t/src/cgprobe/main.go:33",
+						"cgContext",
+						"\t/src/cgprobe/c.c:63 pc=0x4863d6",
+						"_cgo_wait_runtime_init_done",
+						"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48689e",
+						"goBlock",
+						"\t/tmp/go-build/_cgo_export.c:44 pc=0x486069",
+						"pkg.F(0x1, 0x2)",
+						"\t/src/cgprobe/c.c:134 pc=0x4866dd",
+						"non-Go function",
+						"\tpc=0x740d85dd873a",
+						"non-Go function",
+						"\tpc=0x740d85e564f7",
+						"non-Go function",
+						"\tpc=0xffffffffffffffff",
+						"",
+						"goroutine 19 [sleep]:",
+						"time.Sleep(0x174876e800)",
+						"\t/goroot/src/runtime/time.go:368 +0x165",
+						"created by main.main in goroutine 1",
+						"\t/src/cgprobe/main.go:70 +0x235",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:  "sleep",
+							Locked: true,
+							Stack: Stack{
+								Calls: []Call{
+									newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+									newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
+									newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x4863d6),
+									newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48689e),
+									newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486069),
+									newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x4866dd),
+									{PC: 0x740d85dd873a},
+									{PC: 0x740d85e564f7},
+									{PC: 0xffffffffffffffff},
+								},
+							},
+							ID:    17,
+							First: true,
 						},
 						{
-							Stack: Stack{
-								Calls: []Call{newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 48)},
+							State: "sleep",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 70)},
 							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+								},
+							},
+							ID:        19,
+							CreatorID: 1,
 						},
 					},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:                 20,
-					CreatorID:          19,
-					AncestorCreatorIDs: []int{1},
-					First:              true,
 				},
-				{
-					State: "select (no cases)",
-					Stack: Stack{
-						Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 49)},
-					},
-					ID: 1,
-				},
-			},
-		},
 
-		// Captured from go1.27.5 with GODEBUG=tracebackancestors=10: the runtime
-		// hides the creator of a goroutine running a finalizer, so only the
-		// ancestor names the creating goroutine.
-		{
-			name: "AncestorsNoCreatedBy",
-			in: []string{
+				// Captured: C frames end the input.
+				{
+					name: "CgoSymbolizerLastBeforeEnd",
+					in: []string{
+						"goroutine 17 [sleep, locked to thread]:",
+						"time.Sleep(0x174876e800)",
+						"\t/goroot/src/runtime/time.go:368 +0x165",
+						"main.goBlock(...)",
+						"\t/src/cgprobe/main.go:33",
+						"cgContext",
+						"\t/src/cgprobe/c.c:63 pc=0x486376",
+						"_cgo_wait_runtime_init_done",
+						"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
+						"goBlock",
+						"\t/tmp/go-build/_cgo_export.c:44 pc=0x486009",
+						"pkg.F(0x1, 0x2)",
+						"\t/src/cgprobe/c.c:134 pc=0x48667d",
+						"non-Go function",
+						"\tpc=0x7bf91d39e73a",
+						"non-Go function",
+						"\tpc=0x7bf91d41c4f7",
+						"non-Go function",
+						"\tpc=0xffffffffffffffff",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:  "sleep",
+							Locked: true,
+							Stack: Stack{
+								Calls: []Call{
+									newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
+									newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
+									newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
+									newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
+									newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486009),
+									newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x48667d),
+									{PC: 0x7bf91d39e73a},
+									{PC: 0x7bf91d41c4f7},
+									{PC: 0xffffffffffffffff},
+								},
+							},
+							ID:    17,
+							First: true,
+						},
+					},
+				},
+
+				// An empty name, which a symbolizer returns instead of NULL, reads as the
+				// line that ends a goroutine.
+				{
+					name: "CgoNameEmpty",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"",
+						"\t/src/cgprobe/c.c:1 pc=0x1",
+						"",
+					},
+					suffix: "\t/src/cgprobe/c.c:1 pc=0x1\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// A name starting with a tab or a space is not a function line: the runtime
+				// prints those at the start of the line, and file lines are indented.
+				{
+					name: "CgoNameLeadingTab",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"\tcrashC2",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "\tcrashC2\n\tpc=0x1\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Any other name is kept raw.
+				{
+					name: "CgoNameTrailingSpace",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"crashC2 ",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									newCCall("crashC2 ", "", 0, 0x1),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoNameNonUTF8",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"\xff\xfe",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									newCCall("\xff\xfe", "", 0, 0x1),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoNameHeader",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"goroutine 5 [running]:",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									newCCall("goroutine 5 [running]:", "", 0, 0x1),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// A name equal to a line the runtime prints for a frame, a "created by"
+				// line or an elision line is read as that line.
+				{
+					name: "CgoNameNonGoAtPC",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"non-Go function at pc=0x1",
+						"\tpc=0x2",
+						"",
+					},
+					suffix: "\tpc=0x2\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									{PC: 0x1},
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoNameElided",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"...3 frames elided...",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "\tpc=0x1\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+								},
+								Elided: true,
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoCNameGoFile",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"crashC2",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"",
+					},
+					suffix: "crashC2\n\t/src/cgprobe/main.go:38 +0xe7\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoFuncNotFollowed",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"crashC2",
+						"exit status 2",
+						"",
+					},
+					suffix: "crashC2\nexit status 2\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 38)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "UnavailCreated",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 24 [running]:",
+						"\tgoroutine running on other thread; stack unavailable",
+						"created by github.com/maruel/panicparse/stack.New in goroutine 7",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack.New",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										131),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
+							},
+							ID:        24,
+							CreatorID: 7,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "Unavail",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 24 [running]:",
+						"\tgoroutine running on other thread; stack unavailable",
+						"",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
+							},
+							ID:    24,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5: a goroutine that has not started yet.
+				{
+					name: "NoOffset",
+					in: []string{
+						"panic: boom",
+						"",
+						"goroutine 7 [runnable]:",
+						"main.main.func1()",
+						"\t/gopath/src/probe/main.go:29",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:29 +0x43b",
+						"",
+					},
+					prefix: "panic: boom\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "runnable",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 29)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 29)},
+							},
+							ID:        7,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// For coverage of scanLines.
+				{
+					name: "Created",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 6 [running]:",
+						"github.com/maruel/panicparse/stack.New.func2()",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110 +0x1d",
+						"created by github.com/maruel/panicparse/stack.New in goroutine 1",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
+						"exit status 2",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "exit status 2",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack.New",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										131),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack.New.func2",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										110),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with GODEBUG=tracebackancestors=2: a goroutine,
+				// its creator and the creator of its creator.
+				{
+					name: "Ancestors",
+					in: []string{
+						"panic: boom",
+						"",
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"created by main.b in goroutine 8",
+						"\t/gopath/src/probe/main.go:25 +0x1a",
+						"[originating from goroutine 8]:",
+						"main.b(...)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"created by main.a",
+						"\t/gopath/src/probe/main.go:30 +0x1a",
+						"[originating from goroutine 7]:",
+						"main.a(...)",
+						"\t/gopath/src/probe/main.go:31 +0x1a",
+						"created by main.main",
+						"\t/gopath/src/probe/main.go:44 +0xc5",
+						"",
+						"goroutine 1 [select (no cases)]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:45 +0xca",
+						"",
+					},
+					prefix: "panic: boom\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
+							},
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+									},
+									CreatedBy: Stack{
+										Calls: []Call{newCall("main.a", Args{}, "/gopath/src/probe/main.go", 30)},
+									},
+								},
+								{
+									Stack: Stack{
+										Calls: []Call{newCall("main.a", Args{Elided: true}, "/gopath/src/probe/main.go", 31)},
+									},
+									CreatedBy: Stack{
+										Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 44)},
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:                 9,
+							CreatorID:          8,
+							AncestorCreatorIDs: []int{7},
+							First:              true,
+						},
+						{
+							State: "select (no cases)",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 45)},
+							},
+							ID: 1,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with GODEBUG=tracebackancestors=2, 46 of the 48
+				// frames of the first ancestor removed. The runtime records 50 frames of
+				// an ancestor, then prints its marker. Goroutine 1 has no creator.
+				{
+					name: "AncestorsElided",
+					in: []string{
+						"panic: boom",
+						"",
+						"goroutine 20 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"created by main.main.func1 in goroutine 19",
+						"\t/gopath/src/probe/main.go:48 +0x1a",
+						"[originating from goroutine 19]:",
+						"main.main.func1(...)",
+						"\t/gopath/src/probe/main.go:48 +0x1a",
+						"main.recurse(...)",
+						"\t/gopath/src/probe/main.go:14 +0x1b",
+						"...additional frames elided...",
+						"created by main.main",
+						"\t/gopath/src/probe/main.go:48 +0xff",
+						"[originating from goroutine 1]:",
+						"main.main(...)",
+						"\t/gopath/src/probe/main.go:48 +0xff",
+						"",
+						"goroutine 1 [select (no cases)]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:49 +0x105",
+						"",
+					},
+					prefix: "panic: boom\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 48)},
+							},
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls: []Call{
+											newCall("main.main.func1", Args{Elided: true}, "/gopath/src/probe/main.go", 48),
+											newCall("main.recurse", Args{Elided: true}, "/gopath/src/probe/main.go", 14),
+										},
+										Elided: true,
+									},
+									CreatedBy: Stack{
+										Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 48)},
+									},
+								},
+								{
+									Stack: Stack{
+										Calls: []Call{newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 48)},
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:                 20,
+							CreatorID:          19,
+							AncestorCreatorIDs: []int{1},
+							First:              true,
+						},
+						{
+							State: "select (no cases)",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 49)},
+							},
+							ID: 1,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with GODEBUG=tracebackancestors=10: the runtime
+				// hides the creator of a goroutine running a finalizer, so only the
+				// ancestor names the creating goroutine.
+				{
+					name: "AncestorsNoCreatedBy",
+					in: []string{
+						"goroutine 18 [select (no cases)]:",
+						"main.setup.func1(0x0?)",
+						"\t/gopath/src/probe/main.go:12 +0xf",
+						"runtime.runFinalizers()",
+						"\t/goroot/src/runtime/mfinal.go:272 +0x3f7",
+						"[originating from goroutine 1]:",
+						"runtime.SetFinalizer(...)",
+						"\t/goroot/src/runtime/mfinal.go:537 +0x399",
+						"main.setup(...)",
+						"\t/gopath/src/probe/main.go:13 +0x45",
+						"main.main(...)",
+						"\t/gopath/src/probe/main.go:17 +0x13",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "select (no cases)",
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls: []Call{
+											newCall("runtime.SetFinalizer", Args{Elided: true}, "/goroot/src/runtime/mfinal.go", 537),
+											newCall("main.setup", Args{Elided: true}, "/gopath/src/probe/main.go", 13),
+											newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 17),
+										},
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.setup.func1", Args{Values: []Arg{{IsInaccurate: true}}}, "/gopath/src/probe/main.go", 12),
+									newCall("runtime.runFinalizers", Args{}, "/goroot/src/runtime/mfinal.go", 272),
+								},
+							},
+							ID:        18,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// The runtime prints no frame of code outside Go in an ancestor, and no
+				// frame after its elision marker.
+				{
+					name: "AncestorNonGo",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"[originating from goroutine 8]:",
+						"non-Go function at pc=0x485981",
+						"",
+					},
+					suffix: "non-Go function at pc=0x485981\n",
+					want: []*Goroutine{
+						{
+							State:     "running",
+							Ancestors: []Ancestor{{}},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        9,
+							CreatorID: 8,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "AncestorFrameAfterElided",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"[originating from goroutine 8]:",
+						"main.b(...)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"...additional frames elided...",
+						"main.a(...)",
+						"\t/gopath/src/probe/main.go:31 +0x1a",
+						"",
+					},
+					suffix: "main.a(...)\n\t/gopath/src/probe/main.go:31 +0x1a\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls:  []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+										Elided: true,
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        9,
+							CreatorID: 8,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with GOTRACEBACK=crash: the stack of a thread
+				// that receives SIGQUIT while idle, before its registers.
+				{
+					name: "Goroutine0",
+					in: []string{
+						"SIGQUIT: quit",
+						"PC=0x481a01 m=2 sigcode=0",
+						"",
+						"goroutine 0 gp=0x3e65baef6b40 m=2 mp=0x3e65baf90808 [idle]:",
+						"runtime.futex(0x3e65baf90960, 0x80, 0x0, 0x0, 0x0, 0x0)",
+						"\t/goroot/src/runtime/sys_linux_amd64.s:575 +0x21 fp=0x3e65bafabc98 sp=0x3e65bafabc90 pc=0x481a01",
+						"runtime.futexsleep(0x17?, 0xbafabd10?, 0x454ea8?)",
+						"\t/goroot/src/runtime/os_linux.go:73 +0x30 fp=0x3e65bafabce8 sp=0x3e65bafabc98 pc=0x441690",
+						"runtime.notesleep(0x3e65baf90960)",
+						"\t/goroot/src/runtime/lock_futex.go:47 +0x87 fp=0x3e65bafabd20 sp=0x3e65bafabce8 pc=0x4191c7",
+						"runtime.mPark(...)",
+						"\t/goroot/src/runtime/proc.go:1985",
+						"runtime.stopm()",
+						"\t/goroot/src/runtime/proc.go:3023 +0x8c fp=0x3e65bafabd50 sp=0x3e65bafabd20 pc=0x44be2c",
+						"runtime.findRunnable()",
+						"\t/goroot/src/runtime/proc.go:3811 +0xeb7 fp=0x3e65bafabf20 sp=0x3e65bafabd50 pc=0x44d9b7",
+						"runtime.schedule()",
+						"\t/goroot/src/runtime/proc.go:4179 +0xb1 fp=0x3e65bafabf60 sp=0x3e65bafabf20 pc=0x44ead1",
+						"runtime.park_m(0x3e65baef6780)",
+						"\t/goroot/src/runtime/proc.go:4319 +0x279 fp=0x3e65bafabfc0 sp=0x3e65bafabf60 pc=0x44ef59",
+						"runtime.mcall()",
+						"\t/goroot/src/runtime/asm_amd64.s:463 +0x53 fp=0x3e65bafabfd8 sp=0x3e65bafabfc0 pc=0x47e4d3",
+						"",
+					},
+					prefix: "SIGQUIT: quit\nPC=0x481a01 m=2 sigcode=0\n\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"runtime.futex",
+										Args{Values: []Arg{ptr64(0x3e65baf90960, "#1"), {Value: 0x80}, {}, {}, {}, {}}},
+										"/goroot/src/runtime/sys_linux_amd64.s",
+										575),
+									newCall(
+										"runtime.futexsleep",
+										Args{Values: []Arg{{Value: 0x17, IsInaccurate: true}, stale(0xbafabd10, ""), {Value: 0x454ea8, IsPtr: true, IsInaccurate: true}}},
+										"/goroot/src/runtime/os_linux.go",
+										73),
+									newCall("runtime.notesleep", Args{Values: []Arg{ptr64(0x3e65baf90960, "#1")}}, "/goroot/src/runtime/lock_futex.go", 47),
+									newCall("runtime.mPark", Args{Elided: true}, "/goroot/src/runtime/proc.go", 1985),
+									newCall("runtime.stopm", Args{}, "/goroot/src/runtime/proc.go", 3023),
+									newCall("runtime.findRunnable", Args{}, "/goroot/src/runtime/proc.go", 3811),
+									newCall("runtime.schedule", Args{}, "/goroot/src/runtime/proc.go", 4179),
+									newCall("runtime.park_m", Args{Values: []Arg{ptr64(0x3e65baef6780, "")}}, "/goroot/src/runtime/proc.go", 4319),
+									newCall("runtime.mcall", Args{}, "/goroot/src/runtime/asm_amd64.s", 463),
+								},
+							},
+							ID:    0,
+							First: true,
+						},
+					},
+				},
+
+				// Lines end with CRLF, e.g. when copied from a Windows terminal.
+				{
+					name:   "WithCarriageReturn",
+					in:     []string{strings.Join(reflectPanic, "\r\n")},
+					prefix: "panic: reflect.Set: value of type string is not assignable to type int\r\n\r\n",
+					eof:    true,
+					want:   reflectWant,
+				},
+
+				// goconvey indents the stack it prints. The stack is captured from
+				// go1.27.5 with go test -gcflags=-l.
+				{
+					name: "Indented",
+					in: []string{
+						"Failures:",
+						"",
+						"  * /gopath/src/foo/bar/bar_test.go",
+						"  Line 13:",
+						"  Expected: '(*errors.errorString){s:\"context canceled\"}'",
+						"  Actual:   'nil'",
+						"  (Should resemble)!",
+						"  goroutine 6 [running]:",
+						"  foo/bar.TestArchiveFail.func1.1()",
+						"        /gopath/src/foo/bar/bar_test.go:13 +0x38",
+						"  foo/bar.TestArchiveFail.func1()",
+						"        /gopath/src/foo/bar/bar_test.go:14 +0xf",
+						"  foo/bar.TestArchiveFail(0x216e6df42248?)",
+						"        /gopath/src/foo/bar/bar_test.go:15 +0xf",
+						"  testing.tRunner(0x216e6df42248, 0x6d6d70)",
+						"        /goroot/src/testing/testing.go:2195 +0xea",
+						"  created by testing.(*T).Run in goroutine 1",
+						"        /goroot/src/testing/testing.go:2260 +0x4d4",
+						"",
+						"",
+					},
+					prefix: strings.Join([]string{
+						"Failures:",
+						"",
+						"  * /gopath/src/foo/bar/bar_test.go",
+						"  Line 13:",
+						"  Expected: '(*errors.errorString){s:\"context canceled\"}'",
+						"  Actual:   'nil'",
+						"  (Should resemble)!",
+						"",
+					}, "\n"),
+					eof: true,
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("testing.(*T).Run", Args{}, "/goroot/src/testing/testing.go", 2260),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("foo/bar.TestArchiveFail.func1.1", Args{}, "/gopath/src/foo/bar/bar_test.go", 13),
+									newCall("foo/bar.TestArchiveFail.func1", Args{}, "/gopath/src/foo/bar/bar_test.go", 14),
+									newCall(
+										"foo/bar.TestArchiveFail",
+										Args{Values: []Arg{stale(0x216e6df42248, "#1")}},
+										"/gopath/src/foo/bar/bar_test.go",
+										15),
+									newCall(
+										"testing.tRunner",
+										Args{Values: []Arg{ptr64(0x216e6df42248, "#1"), {Value: 0x6d6d70, IsPtr: true}}},
+										"/goroot/src/testing/testing.go",
+										2195),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name:   "Race",
+					in:     []string{string(internaltest.StaticPanicRaceOutput())},
+					prefix: "GOTRACEBACK=all\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 180),
+									newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.panicDoRaceRead", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 164),
+									newCall("main.panicRace.func2", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 181),
+								},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0xc0000180a8,
+						},
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 177),
+									newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.panicDoRaceWrite", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 159),
+									newCall("main.panicRace.func1", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 178),
+								},
+							},
+							ID:        8,
+							RaceWrite: true,
+							RaceAddr:  0xc0000180a8,
+						},
+					},
+				},
+
+				{
+					name: "RaceHdr1Err",
+					in: []string{
+						string(raceHeaderFooter),
+					},
+					prefix: string(raceHeaderFooter),
+					eof:    true,
+				},
+
+				{
+					name: "RaceHdr2Err",
+					in: []string{
+						string(raceHeaderFooter),
+						"",
+					},
+					// TODO(maruel): This is incorrect.
+					prefix: "",
+					eof:    true,
+				},
+
+				{
+					name: "RaceHdr3Err",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+					},
+					// TODO(maruel): This is incorrect.
+					prefix: "",
+					eof:    true,
+				},
+
+				{
+					name: "RaceHdr4Err",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"",
+					},
+					// TODO(maruel): This is incorrect.
+					prefix: "",
+					eof:    true,
+				},
+			}
+			for _, line := range data {
+				t.Run(line.name, func(t *testing.T) {
+					t.Parallel()
+					prefix := bytes.Buffer{}
+					r := bytes.NewBufferString(strings.Join(line.in, "\n"))
+					s, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
+					var wantErr error
+					if line.eof {
+						wantErr = io.EOF
+					}
+					compareErr(t, wantErr, err)
+					if line.want == nil {
+						if s != nil {
+							t.Fatalf("unexpected %v", s)
+						}
+					} else {
+						if s == nil {
+							t.Fatalf("expected snapshot")
+						}
+						compareGoroutines(t, line.want, s.Goroutines)
+					}
+					compareString(t, line.prefix, prefix.String())
+					rest, err := io.ReadAll(r)
+					compareErr(t, nil, err)
+					compareString(t, line.suffix, string(suffix)+string(rest))
+				})
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			data := []struct {
+				name   string
+				in     []string
+				prefix string
+				suffix string
+				err    error
+				// want holds the goroutines parsed before the error.
+				want []*Goroutine
+			}{
+				{
+					name: "LineErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType()",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890 +0x1d\n",
+					err:    errors.New("failed to parse int on line: \"/gopath/src/github.com/maruel/panicparse/stack/stack.go:12345678901234567890 +0x1d\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CreatedErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 6 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType()",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1 +0x1d",
+						"created by testing.(*T).Run in goroutine 1",
+						"\t/goroot/src/testing/testing.go:123456789012345678901 +0xa8b",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "\t/goroot/src/testing/testing.go:123456789012345678901 +0xa8b\n",
+					err:    errors.New("failed to parse int on line: \"/goroot/src/testing/testing.go:123456789012345678901 +0xa8b\""),
+					want: []*Goroutine{
+						{
+							State:     "running",
+							CreatedBy: Stack{Calls: []Call{newCall("testing.(*T).Run", Args{}, "", 0)}},
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack/stack.recurseType",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										1),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "ValueErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType(0x123456789012345678901)",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "github.com/maruel/panicparse/stack/stack.recurseType(0x123456789012345678901)\n" +
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d\n",
+					err: errors.New("failed to parse int on line: \"github.com/maruel/panicparse/stack/stack.recurseType(0x123456789012345678901)\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "MaxNestingDepthExceededErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})\n" +
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d\n",
+					err: errors.New("nested aggregate-typed arguments exceeded depth limit on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{{{...}}}}}})\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "UnmatchedOpeningCurlyBracketErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})\n" +
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d\n",
+					err: errors.New("unmatched opening curly bracket on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{{...}}}})\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "UnmatchedClosingCurlyBracketErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})\n" +
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:9 +0x1d\n",
+					err: errors.New("unmatched closing curly bracket on line: \"github.com/maruel/panicparse/stack/stack.recurseType({{{{...}}}}})\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "InconsistentIndent",
+					in: []string{
+						"  goroutine 1 [running]:",
+						"  github.com/maruel/panicparse/stack/stack.recurseType()",
+						" \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1 +0x1d",
+						"",
+					},
+					suffix: " \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1 +0x1d\n",
+					err:    errors.New(`inconsistent indentation: " \t/gopath/src/github.com/maruel/panicparse/stack/stack.go:1 +0x1d", expected "  "`),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack/stack.recurseType", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "OrderErr",
+					in: []string{
+						"goroutine 18 [runnable]:",
+						"\t/gopath/src/probe/main.go:12",
+						"main.notStarted()",
+						"\t/gopath/src/probe/main.go:12",
+						"",
+					},
+					suffix: "\t/gopath/src/probe/main.go:12\n" +
+						"main.notStarted()\n" +
+						"\t/gopath/src/probe/main.go:12\n",
+					err: errors.New("expected a function after a goroutine header, got: \"/gopath/src/probe/main.go:12\""),
+					want: []*Goroutine{
+						{
+							State: "runnable",
+							ID:    18,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoNameCreatedBy",
+					in: []string{
+						"goroutine 6 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"created by x",
+						"\tpc=0x1",
+						"",
+					},
+					suffix: "\tpc=0x1\n",
+					err:    errors.New("expected a file after a created line, got: \"\\tpc=0x1\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("x", Args{}, "", 0)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+								},
+							},
+							ID:    6,
+							First: true,
+						},
+					},
+				},
+
+				// The Go and C file line grammars are disjoint; a line of neither ends the
+				// snapshot.
+				{
+					name: "CgoGoNameCFileWithOffset",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/src/cgprobe/main.go:38 +0xe7",
+						"pkg.F(0x1, 0x2)",
+						"\t/src/cgprobe/c.c:1 +0x2 pc=0x3",
+						"",
+					},
+					suffix: "\t/src/cgprobe/c.c:1 +0x2 pc=0x3\n",
+					err:    errors.New("expected a file after a function, got: \"/src/cgprobe/c.c:1 +0x2 pc=0x3\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+									newCall("pkg.F", Args{Values: []Arg{{Value: 1}, {Value: 2}}}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoFuncNotFollowedHeaderErr",
+					in: []string{
+						"goroutine 1 [running]:",
+						"crashC2",
+						"main.main()",
+					},
+					suffix: "crashC2\nmain.main()",
+					err:    errors.New("expected a function after a goroutine header, got: \"crashC2\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoNonGoPCErr",
+					in: []string{
+						"goroutine 1 [running]:",
+						"non-Go function at pc=0x10000000000000000",
+						"",
+					},
+					suffix: "non-Go function at pc=0x10000000000000000\n",
+					err:    errors.New("failed to parse pc on line: \"non-Go function at pc=0x10000000000000000\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoPCErr",
+					in: []string{
+						"goroutine 1 [running]:",
+						"crashC2",
+						"\t/src/cgprobe/c.c:89 pc=0x10000000000000000",
+						"",
+					},
+					suffix: "crashC2\n\t/src/cgprobe/c.c:89 pc=0x10000000000000000\n",
+					err:    errors.New("failed to parse pc on line: \"/src/cgprobe/c.c:89 pc=0x10000000000000000\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "CgoLineErr",
+					in: []string{
+						"goroutine 1 [running]:",
+						"crashC2",
+						"\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e",
+						"",
+					},
+					suffix: "crashC2\n\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\n",
+					err:    errors.New("failed to parse int on line: \"/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "UnavailError",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 24 [running]:",
+						"\tgoroutine running on other thread; stack unavailable",
+						"junk",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "junk",
+					err:    errors.New("expected empty line after unavailable stack, got: \"junk\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("", Args{}, "<unavailable>", 0)},
+							},
+							ID:    24,
+							First: true,
+						},
+					},
+				},
+
+				// For coverage of scanLines.
+				{
+					name: "HeaderError",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"junk",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "junk",
+					err:    errors.New("expected a function after a goroutine header, got: \"junk\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// For coverage of scanLines.
+				{
+					name: "FileError",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 1 [running]:",
+						"github.com/maruel/panicparse/stack.New.func2()",
+						"junk",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "junk",
+					err:    errors.New("expected a file after a function, got: \"junk\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack.New.func2", Args{}, "", 0),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// For coverage of scanLines.
+				{
+					name: "CreatedError",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 6 [running]:",
+						"github.com/maruel/panicparse/stack.New.func2()",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110 +0x1d",
+						"created by github.com/maruel/panicparse/stack.New in goroutine 1",
+						"junk",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "junk",
+					err:    errors.New("expected a file after a created line, got: \"junk\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("github.com/maruel/panicparse/stack.New", Args{}, "", 0),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack.New.func2",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										110),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "CreatedIDErr",
+					in: []string{
+						"panic: reflect.Set: value of type",
+						"",
+						"goroutine 6 [running]:",
+						"github.com/maruel/panicparse/stack.New.func2()",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:110 +0x1d",
+						"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901",
+						"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381",
+						"",
+					},
+					prefix: "panic: reflect.Set: value of type\n\n",
+					suffix: "created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\n\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:131 +0x381\n",
+					err:    errors.New("failed to parse goroutine id on line: \"created by github.com/maruel/panicparse/stack.New in goroutine 123456789012345678901\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall(
+										"github.com/maruel/panicparse/stack.New.func2",
+										Args{},
+										"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+										110),
+								},
+							},
+							ID:    6,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "AncestorIDErr",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"[originating from goroutine 123456789012345678901]:",
+						"main.b(...)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"",
+					},
+					suffix: "[originating from goroutine 123456789012345678901]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+					err:    errors.New("failed to parse goroutine id on line: \"[originating from goroutine 123456789012345678901]:\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:    9,
+							First: true,
+						},
+					},
+				},
+
+				{
+					name: "AncestorNotCreatorErr",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"created by main.b in goroutine 8",
+						"\t/gopath/src/probe/main.go:25 +0x1a",
+						"[originating from goroutine 7]:",
+						"main.b(...)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"",
+					},
+					suffix: "[originating from goroutine 7]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+					err:    errors.New("ancestor goroutine 7 is not the creating goroutine 8 on line: \"[originating from goroutine 7]:\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        9,
+							CreatorID: 8,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "AncestorCreatedIDErr",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"[originating from goroutine 8]:",
+						"main.b(...)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"created by main.a in goroutine 7",
+						"\t/gopath/src/probe/main.go:30 +0x1a",
+						"",
+					},
+					suffix: "created by main.a in goroutine 7\n\t/gopath/src/probe/main.go:30 +0x1a\n",
+					err:    errors.New("unexpected creating goroutine in an ancestor on line: \"created by main.a in goroutine 7\""),
+					want: []*Goroutine{
+						{
+							State: "running",
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        9,
+							CreatorID: 8,
+							First:     true,
+						},
+					},
+				},
+
+				{
+					name: "AncestorArgsErr",
+					in: []string{
+						"goroutine 9 [running]:",
+						"main.c()",
+						"\t/gopath/src/probe/main.go:21 +0x2b",
+						"[originating from goroutine 8]:",
+						"main.b(0x1)",
+						"\t/gopath/src/probe/main.go:26 +0x1a",
+						"",
+					},
+					suffix: "main.b(0x1)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
+					err:    errors.New("expected a function with (...) in an ancestor, got: \"main.b(0x1)\""),
+					want: []*Goroutine{
+						{
+							State:     "running",
+							Ancestors: []Ancestor{{}},
+							Stack: Stack{
+								Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        9,
+							CreatorID: 8,
+							First:     true,
+						},
+					},
+				},
+			}
+			for _, line := range data {
+				t.Run(line.name, func(t *testing.T) {
+					t.Parallel()
+					prefix := bytes.Buffer{}
+					r := bytes.NewBufferString(strings.Join(line.in, "\n"))
+					s, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
+					compareErr(t, line.err, err)
+					if line.want == nil {
+						if s != nil {
+							t.Fatalf("unexpected %v", s)
+						}
+					} else {
+						if s == nil {
+							t.Fatalf("expected snapshot")
+						}
+						compareGoroutines(t, line.want, s.Goroutines)
+					}
+					compareString(t, line.prefix, prefix.String())
+					rest, err := io.ReadAll(r)
+					compareErr(t, nil, err)
+					compareString(t, line.suffix, string(suffix)+string(rest))
+				})
+			}
+		})
+	})
+	t.Run("SyntheticTwoSnapshots", func(t *testing.T) {
+		t.Parallel()
+		in := bytes.Buffer{}
+		in.WriteString("Ya\n")
+		in.Write(internaltest.PanicOutputs()["simple"])
+		in.WriteString("Ye\n")
+		in.Write(internaltest.PanicOutputs()["int"])
+		in.WriteString("Yo\n")
+		panicParseDir := getPanicParseDir(t)
+		ppDir := pathJoin(panicParseDir, "cmd", "panic")
+
+		// First stack:
+		prefix := bytes.Buffer{}
+		s, suffix, err := ScanSnapshot(&in, &prefix, defaultOpts())
+		compareErr(t, nil, err)
+		if !s.guessPaths() {
+			t.Error("expected success")
+		}
+		want := []*Goroutine{
+			{
+				State: "running",
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal(
+							"main.main",
+							Args{},
+							pathJoin(ppDir, "main.go"),
+							76,
+						),
+					},
+				},
+				ID:    1,
+				First: true,
+			},
+		}
+		compareGoroutines(t, want, s.Goroutines)
+		compareString(t, "Ya\nGOTRACEBACK=all\npanic: simple\n\n", prefix.String())
+
+		prefix.Reset()
+		r := io.MultiReader(bytes.NewReader(suffix), &in)
+		s, suffix, err = ScanSnapshot(r, &prefix, defaultOpts())
+		compareErr(t, nil, err)
+		if !s.guessPaths() {
+			t.Error("expected success")
+		}
+		// This is a change detector on cmd/panic/main.go.
+		want = []*Goroutine{
+			{
+				State: "running",
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal(
+							"main.panicint",
+							Args{Values: []Arg{{Value: 42}}},
+							pathJoin(ppDir, "main.go"),
+							95,
+						),
+						newCallLocal(
+							"main.init.func10",
+							Args{},
+							pathJoin(ppDir, "main.go"),
+							924,
+						),
+						newCallLocal(
+							"main.main",
+							Args{},
+							pathJoin(ppDir, "main.go"),
+							78,
+						),
+					},
+				},
+				ID:    1,
+				First: true,
+			},
+		}
+		compareGoroutines(t, want, s.Goroutines)
+		compareString(t, "Ye\nGOTRACEBACK=all\npanic: 42\n\n", prefix.String())
+		compareString(t, "Yo\n", string(suffix))
+	})
+	// The compiler records "??" when -trimpath rewrites the source path to "".
+	t.Run("UnknownFile", func(t *testing.T) {
+		t.Parallel()
+		// Captured from go1.27.5 and go1.24.0 with
+		// go build -gcflags="-N -l -trimpath=$PWD/main.go".
+		in := "panic: 42\n\n" +
+			"goroutine 1 [running]:\n" +
+			"main.crash(0x2a)\n" +
+			"\t??:4 +0x2c\n" +
+			"main.main()\n" +
+			"\t??:8 +0x18\n"
+		s, suffix, err := ScanSnapshot(strings.NewReader(in), io.Discard, defaultOpts())
+		compareErr(t, io.EOF, err)
+		compareString(t, "", string(suffix))
+		if s.guessPaths() {
+			t.Error("expected \"??\" to have no local path")
+		}
+		// No local path, so augment opens no file.
+		compareErr(t, nil, s.augment())
+		want := []*Goroutine{
+			{
+				State: "running",
+				Stack: Stack{
+					Calls: []Call{
+						{
+							Func:          newFunc("main.crash"),
+							Args:          Args{Values: []Arg{{Value: 42}}},
+							RemoteSrcPath: "??",
+							Line:          4,
+							ImportPath:    "main",
+						},
+						{
+							Func:          newFunc("main.main"),
+							RemoteSrcPath: "??",
+							Line:          8,
+							ImportPath:    "main",
+						},
+					},
+				},
+				ID:    1,
+				First: true,
+			},
+		}
+		compareGoroutines(t, want, s.Goroutines)
+		buf := bytes.Buffer{}
+		if err := s.ToHTML(&buf, ""); err != nil {
+			t.Fatal(err)
+		}
+		wantHTML := "<table class=\"stack\"><tr>\n" +
+			"<td>0</td>\n<td>\n<a href=\"https://godoc.org/main\">main</a>\n</td>\n<td class=\"hastooltip\">\n" +
+			"<span class=\"tooltip\">SrcPath: ??<br>Func: main.crash\n<br>Location: LocationUnknown\n</span>\n" +
+			"<a href=\"file:///%3F%3F\">:4</a>\n</td>\n" +
+			"<td>\n<span class=\"FuncMain Exported\"><a href=\"https://godoc.org/main\">crash</a></span>(<span class=\"args\"><span>0x2a</span></span>)\n</td>\n" +
+			"</tr><tr>\n" +
+			"<td>1</td>\n<td>\n<a href=\"https://godoc.org/main#main\">main</a>\n</td>\n<td class=\"hastooltip\">\n" +
+			"<span class=\"tooltip\">SrcPath: ??<br>Func: main.main\n<br>Location: LocationUnknown\n</span>\n" +
+			"<a href=\"file:///%3F%3F\">:8</a>\n</td>\n" +
+			"<td>\n<span class=\"FuncMain Exported\"><a href=\"https://godoc.org/main#main\">main</a></span>(<span class=\"args\"><span></span></span>)\n</td>\n" +
+			"</tr></table>"
+		_, got, _ := strings.Cut(buf.String(), "<table class=\"stack\">")
+		got, _, _ = strings.Cut(got, "</table>")
+		compareString(t, wantHTML, "<table class=\"stack\">"+got+"</table>")
+	})
+	// The standard library files are kept separate from cached modules.
+	t.Run("ToolchainRoots", func(t *testing.T) {
+		t.Parallel()
+		packages := []struct{ pkg, file, fn string }{
+			{"runtime", "proc.go", "gopark"},
+			{"net/http", "server.go", "(*Server).Serve"},
+		}
+		roots := []string{
+			"/remote/go",
+			"/remote/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.24.0.linux-amd64",
+			"C:/Go",
+			"C:/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.24.0.windows-amd64",
+		}
+		for _, line := range packages {
+			for _, remoteRoot := range roots {
+				for _, prefix := range []string{"", "src/", "src/vendor/", "vendor/"} {
+					for _, stdlib := range []bool{false, true} {
+						for _, withModule := range []bool{false, true} {
+							if !withModule && (!stdlib || prefix != "") {
+								continue
+							}
+							t.Run(fmt.Sprintf("%s/%s/%s/stdlib=%t/module=%t", line.pkg, remoteRoot, prefix, stdlib, withModule), func(t *testing.T) {
+								t.Parallel()
+								root := filepath.ToSlash(t.TempDir())
+								gopath := pathJoin(root, "gopath")
+								goroot := pathJoin(root, "go")
+								module := pathJoin(gopath, "pkg/mod/example.com/library@v1.0.0")
+								modulePkg := prefix + line.pkg
+								createTree(t, root, map[string]string{
+									"go/src/" + line.pkg + "/" + line.file:                                     "package p",
+									"gopath/pkg/mod/example.com/library@v1.0.0/" + modulePkg + "/" + line.file: "package p",
+								})
+								remoteModule := "/remote/gopath/pkg/mod/example.com/library@v1.0.0"
+								if strings.HasPrefix(remoteRoot, "C:") {
+									remoteModule = "C:/gopath/pkg/mod/example.com/library@v1.0.0"
+								}
+								input := "goroutine 1 [running]:\n"
+								if withModule {
+									input += "example.com/library/" + modulePkg + ".Wait(0x1)\n" +
+										"\t" + remoteModule + "/" + modulePkg + "/" + line.file + ":1 +0x1d\n"
+								}
+								if stdlib {
+									input += line.pkg + "." + line.fn + "(0x1)\n\t" + remoteRoot + "/src/" + line.pkg + "/" + line.file + ":1 +0x1d\n"
+								}
+								input += "\n"
+								opts := DefaultOpts()
+								opts.LocalGOROOT = goroot
+								opts.LocalGOPATHs = []string{gopath}
+								opts.AnalyzeSources = false
+								s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+								if !errors.Is(err, io.EOF) {
+									t.Fatal(err)
+								}
+								wantRoot := ""
+								if stdlib {
+									wantRoot = remoteRoot
+								}
+								if s.RemoteGOROOT != wantRoot {
+									t.Fatalf("standard-library root = %q, want %q", s.RemoteGOROOT, wantRoot)
+								}
+								calls := s.Goroutines[0].Stack.Calls
+								if withModule && (calls[0].Location != GoPkg || calls[0].LocalSrcPath != pathJoin(module, modulePkg, line.file)) {
+									t.Fatalf("module was misclassified: %+v", calls[0])
+								}
+								stdIndex := 0
+								if withModule {
+									stdIndex = 1
+								}
+								if stdlib && (calls[stdIndex].Location != Stdlib || calls[stdIndex].LocalSrcPath != pathJoin(goroot, "src", line.pkg, line.file)) {
+									t.Fatalf("standard library was misclassified: %+v", calls[stdIndex])
+								}
+							})
+						}
+					}
+				}
+			}
+		}
+		t.Run("cgo", func(t *testing.T) {
+			// The roots come from Go frames only and classify frames of code outside
+			// Go by their source path; source analysis does not load their files.
+			t.Parallel()
+			root := filepath.ToSlash(t.TempDir())
+			createTree(t, root, map[string]string{
+				"go/src/runtime/asm_amd64.s": "",
+				"go/src/runtime/cgocall.go":  "package runtime\n",
+				"cgprobe/go.mod":             "module example.com/cgprobe\n",
+				"cgprobe/main.go":            "package main\n",
+				"cgprobe/c.c":                "int crashC2(int x) { return x; }\n",
+				// An existing file outside any module.
+				"lib/sleep.c": "void sleep(void) {}\n",
+			})
+			input := strings.Join([]string{
+				"goroutine 1 gp=0x1ada84e781e0 m=0 mp=0x5597a0 [syscall]:",
+				"sleep",
+				"\t" + root + "/lib/sleep.c:1 pc=0x703ac5358867",
+				"non-Go function at pc=0x70b641b01d6f",
+				"crashC2",
+				"\t" + root + "/cgprobe/c.c:89 pc=0x485c3e",
+				"runtime.asmcgocall",
+				"\t" + root + "/go/src/runtime/asm_amd64.s:970 pc=0x47e043",
+				"runtime.cgocall(0x48584b, 0x1ada84f1be88)",
+				"\t" + root + "/go/src/runtime/cgocall.go:167 +0x4b fp=0x1ada84f1be60 sp=0x1ada84f1be28 pc=0x4777ab",
+				"main.main()",
+				"\t" + root + "/cgprobe/main.go:38 +0xe7 fp=0x1ada84f1beb8 sp=0x1ada84f1be88 pc=0x4855c7",
+				"",
+			}, "\n")
+			opts := DefaultOpts()
+			opts.LocalGOROOT = pathJoin(root, "go")
+			opts.LocalGOPATHs = nil
+			opts.AnalyzeSources = false
+			s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(map[string]string{pathJoin(root, "cgprobe"): "example.com/cgprobe"}, s.LocalGomods); diff != "" {
+				t.Errorf("LocalGomods (-want +got):\n%s", diff)
+			}
+			type frame struct {
+				Name         string
+				Location     Location
+				LocalSrcPath string
+				ImportPath   string
+			}
+			got := make([]frame, 0, 4)
+			for _, c := range s.Goroutines[0].Stack.Calls[:4] {
+				got = append(got, frame{c.Func.Name, c.Location, c.LocalSrcPath, c.ImportPath})
+			}
+			want := []frame{
+				{"sleep", LocationUnknown, "", ""},
+				{"", LocationUnknown, "", ""},
+				{"crashC2", GoMod, pathJoin(root, "cgprobe", "c.c"), "example.com/cgprobe"},
+				{"runtime.asmcgocall", Stdlib, pathJoin(root, "go", "src", "runtime", "asm_amd64.s"), "runtime"},
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("C frames (-want +got):\n%s", diff)
+			}
+			c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
+			_ = c.augmentGoroutine(s.Goroutines[0])
+			for f := range c.parsed {
+				if !strings.HasSuffix(f, ".go") {
+					t.Errorf("source analysis loaded %q", f)
+				}
+			}
+		})
+		t.Run("ancestors", func(t *testing.T) {
+			// Ancestor frames find and take roots like other Go frames; they have no
+			// argument, so source analysis does not load their files.
+			t.Parallel()
+			root := filepath.ToSlash(t.TempDir())
+			createTree(t, root, map[string]string{
+				"go/src/runtime/mfinal.go": "package runtime\n",
+				"probe/go.mod":             "module example.com/probe\n",
+				"probe/main.go":            "package main\n\nfunc setup(x *int) {}\n",
+				"lib/go.mod":               "module example.com/lib\n",
+				"lib/lib.go":               "package lib\n\nfunc Setup(x *int) {}\n",
+			})
+			input := strings.Join([]string{
 				"goroutine 18 [select (no cases)]:",
-				"main.setup.func1(0x0?)",
-				"\t/gopath/src/probe/main.go:12 +0xf",
+				"main.setup(0xc000012345)",
+				"\t" + root + "/probe/main.go:3 +0xf",
 				"runtime.runFinalizers()",
-				"\t/goroot/src/runtime/mfinal.go:272 +0x3f7",
+				"\t" + root + "/go/src/runtime/mfinal.go:272 +0x3f7",
 				"[originating from goroutine 1]:",
 				"runtime.SetFinalizer(...)",
-				"\t/goroot/src/runtime/mfinal.go:537 +0x399",
-				"main.setup(...)",
-				"\t/gopath/src/probe/main.go:13 +0x45",
+				"\t" + root + "/go/src/runtime/mfinal.go:537 +0x399",
+				"example.com/lib.Setup(...)",
+				"\t" + root + "/lib/lib.go:3 +0x45",
 				"main.main(...)",
-				"\t/gopath/src/probe/main.go:17 +0x13",
+				"\t" + root + "/probe/main.go:17 +0x13",
 				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State: "select (no cases)",
-					Ancestors: []Ancestor{
-						{
-							Stack: Stack{
-								Calls: []Call{
-									newCall("runtime.SetFinalizer", Args{Elided: true}, "/goroot/src/runtime/mfinal.go", 537),
-									newCall("main.setup", Args{Elided: true}, "/gopath/src/probe/main.go", 13),
-									newCall("main.main", Args{Elided: true}, "/gopath/src/probe/main.go", 17),
-								},
-							},
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.setup.func1", Args{Values: []Arg{{IsInaccurate: true}}}, "/gopath/src/probe/main.go", 12),
-							newCall("runtime.runFinalizers", Args{}, "/goroot/src/runtime/mfinal.go", 272),
-						},
-					},
-					ID:        18,
-					CreatorID: 1,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "AncestorIDErr",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"[originating from goroutine 123456789012345678901]:",
-				"main.b(...)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"",
-			},
-			suffix: "[originating from goroutine 123456789012345678901]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
-			err:    errors.New("failed to parse goroutine id on line: \"[originating from goroutine 123456789012345678901]:\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:    9,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "AncestorNotCreatorErr",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"created by main.b in goroutine 8",
-				"\t/gopath/src/probe/main.go:25 +0x1a",
-				"[originating from goroutine 7]:",
-				"main.b(...)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"",
-			},
-			suffix: "[originating from goroutine 7]:\nmain.b(...)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
-			err:    errors.New("ancestor goroutine 7 is not the creating goroutine 8 on line: \"[originating from goroutine 7]:\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{newCall("main.b", Args{}, "/gopath/src/probe/main.go", 25)},
-					},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:        9,
-					CreatorID: 8,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "AncestorCreatedIDErr",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"[originating from goroutine 8]:",
-				"main.b(...)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"created by main.a in goroutine 7",
-				"\t/gopath/src/probe/main.go:30 +0x1a",
-				"",
-			},
-			suffix: "created by main.a in goroutine 7\n\t/gopath/src/probe/main.go:30 +0x1a\n",
-			err:    errors.New("unexpected creating goroutine in an ancestor on line: \"created by main.a in goroutine 7\""),
-			want: []*Goroutine{
-				{
-					State: "running",
-					Ancestors: []Ancestor{
-						{
-							Stack: Stack{
-								Calls: []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
-							},
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:        9,
-					CreatorID: 8,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "AncestorArgsErr",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"[originating from goroutine 8]:",
-				"main.b(0x1)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"",
-			},
-			suffix: "main.b(0x1)\n\t/gopath/src/probe/main.go:26 +0x1a\n",
-			err:    errors.New("expected a function with (...) in an ancestor, got: \"main.b(0x1)\""),
-			want: []*Goroutine{
-				{
-					State:     "running",
-					Ancestors: []Ancestor{{}},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:        9,
-					CreatorID: 8,
-					First:     true,
-				},
-			},
-		},
-
-		// The runtime prints no frame of code outside Go in an ancestor, and no
-		// frame after its elision marker.
-		{
-			name: "AncestorNonGo",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"[originating from goroutine 8]:",
-				"non-Go function at pc=0x485981",
-				"",
-			},
-			suffix: "non-Go function at pc=0x485981\n",
-			want: []*Goroutine{
-				{
-					State:     "running",
-					Ancestors: []Ancestor{{}},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:        9,
-					CreatorID: 8,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "AncestorFrameAfterElided",
-			in: []string{
-				"goroutine 9 [running]:",
-				"main.c()",
-				"\t/gopath/src/probe/main.go:21 +0x2b",
-				"[originating from goroutine 8]:",
-				"main.b(...)",
-				"\t/gopath/src/probe/main.go:26 +0x1a",
-				"...additional frames elided...",
-				"main.a(...)",
-				"\t/gopath/src/probe/main.go:31 +0x1a",
-				"",
-			},
-			suffix: "main.a(...)\n\t/gopath/src/probe/main.go:31 +0x1a\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					Ancestors: []Ancestor{
-						{
-							Stack: Stack{
-								Calls:  []Call{newCall("main.b", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
-								Elided: true,
-							},
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{newCall("main.c", Args{}, "/gopath/src/probe/main.go", 21)},
-					},
-					ID:        9,
-					CreatorID: 8,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name: "NoPackage",
-			in: []string{
-				"SIGQUIT: quit",
-				"PC=0x43f349",
-				"",
-				"goroutine 0 [idle]:",
-				"runtime.epollwait(0x4, 0x71c7118, 0xffffffff00000080, 0x0, 0xffffffff0028c1be, 0x0, 0x0, 0x0, 0x0, 0x0, ...)",
-				"        /goroot/src/runtime/sys_linux_amd64.s:400 +0x19",
-				"runtime.netpoll(0x901b01, 0x0)",
-				"        /goroot/src/runtime/netpoll_epoll.go:68 +0xa3",
-				"findrunnable(0x8012000)",
-				"        /goroot/src/runtime/proc.go:1472 +0x485",
-				"schedule()",
-				"        /goroot/src/runtime/proc.go:1575 +0x151",
-				"runtime.park_m(0x80017a0)",
-				"        /goroot/src/runtime/proc.go:1654 +0x113",
-				"runtime.mcall(0x432684)",
-				"        /goroot/src/runtime/asm_amd64.s:186 +0x5a",
-				"",
-			},
-			prefix: "SIGQUIT: quit\nPC=0x43f349\n\n",
-			err:    io.EOF,
-			want: []*Goroutine{
-				{
-					State: "idle",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"runtime.epollwait",
-								Args{
-									Values: []Arg{
-										{Value: 0x4},
-										{Value: 0x71c7118, IsPtr: true},
-										{Value: 0xffffffff00000080},
-										{},
-										{Value: 0xffffffff0028c1be},
-										{},
-										{},
-										{},
-										{},
-										{},
-									},
-									Elided: true,
-								},
-								"/goroot/src/runtime/sys_linux_amd64.s",
-								400),
-							newCall(
-								"runtime.netpoll",
-								Args{Values: []Arg{{Value: 0x901b01, IsPtr: true}, {}}},
-								"/goroot/src/runtime/netpoll_epoll.go",
-								68),
-							newCall(
-								"findrunnable",
-								Args{Values: []Arg{{Value: 0x8012000, IsPtr: true}}},
-								"/goroot/src/runtime/proc.go",
-								1472),
-							newCall("schedule", Args{}, "/goroot/src/runtime/proc.go", 1575),
-							newCall(
-								"runtime.park_m",
-								Args{Values: []Arg{{Value: 0x80017a0, IsPtr: true}}},
-								"/goroot/src/runtime/proc.go",
-								1654),
-							newCall(
-								"runtime.mcall",
-								Args{Values: []Arg{{Value: 0x432684, IsPtr: true}}},
-								"/goroot/src/runtime/asm_amd64.s",
-								186),
-						},
-					},
-					ID:    0,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "WithCarriageReturn",
-			in: []string{
-				"goroutine 1 [running]:",
-				"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek()",
-				" ??:0 +0x6d",
-				"gopkg.in/yaml%2ev2.handleErr(0x433b20)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"reflect.Value.assignTo(0x570860, 0x803f3e0, 0x15)",
-				"\t/goroot/src/reflect/value.go:2125 +0x368",
-				"main.main()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:428 +0x27",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek",
-								Args{},
-								"??",
-								0),
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x433b20, IsPtr: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-							newCall(
-								"reflect.Value.assignTo",
-								Args{Values: []Arg{{Value: 0x570860, IsPtr: true}, {Value: 0x803f3e0, IsPtr: true}, {Value: 0x15}}},
-								"/goroot/src/reflect/value.go",
-								2125),
-							newCall(
-								"main.main",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								428),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		{
-			name: "WithCarriageReturn1.18Inaccurate",
-			in: []string{
-				"goroutine 1 [running]:",
-				"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek()",
-				" ??:0 +0x6d",
-				"gopkg.in/yaml%2ev2.handleErr(0x433b20?)",
-				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
-				"reflect.Value.assignTo(0x570860, 0x803f3e0, 0x15)",
-				"\t/goroot/src/reflect/value.go:2125 +0x368",
-				"main.main()",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:428 +0x27",
-				"",
-			},
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"github.com/cockroachdb/cockroach/storage/engine._Cfunc_DBIterSeek",
-								Args{},
-								"??",
-								0),
-							newCall(
-								"gopkg.in/yaml%2ev2.handleErr",
-								Args{Values: []Arg{{Value: 0x433b20, IsPtr: true, IsInaccurate: true}}},
-								"/gopath/src/gopkg.in/yaml.v2/yaml.go",
-								153),
-							newCall(
-								"reflect.Value.assignTo",
-								Args{Values: []Arg{{Value: 0x570860, IsPtr: true}, {Value: 0x803f3e0, IsPtr: true}, {Value: 0x15}}},
-								"/goroot/src/reflect/value.go",
-								2125),
-							newCall(
-								"main.main",
-								Args{},
-								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
-								428),
-						},
-					},
-					ID:    1,
-					First: true,
-				},
-			},
-		},
-
-		// goconvey is culprit of this.
-		{
-			name: "Indented",
-			in: []string{
-				"Failures:",
-				"",
-				"  * /home/maruel/go/src/foo/bar_test.go",
-				"  Line 209:",
-				"  Expected: '(*errors.errorString){s:\"context canceled\"}'",
-				"  Actual:   'nil'",
-				"  (Should resemble)!",
-				"  goroutine 8 [running]:",
-				"  foo/bar.TestArchiveFail.func1.2()",
-				"        /home/maruel/go/foo/bar_test.go:209 +0x469",
-				"  foo/bar.TestArchiveFail(0x3382000)",
-				"        /home/maruel/go/src/foo/bar_test.go:155 +0xf1",
-				"  testing.tRunner(0x3382000, 0x1615bf8)",
-				"        /home/maruel/golang/go/src/testing/testing.go:865 +0xc0",
-				"  created by testing.(*T).Run in goroutine 1",
-				"        /home/maruel/golang/go/src/testing/testing.go:916 +0x35a",
-				"",
-				"",
-			},
-			prefix: strings.Join([]string{
-				"Failures:",
-				"",
-				"  * /home/maruel/go/src/foo/bar_test.go",
-				"  Line 209:",
-				"  Expected: '(*errors.errorString){s:\"context canceled\"}'",
-				"  Actual:   'nil'",
-				"  (Should resemble)!",
-				"",
-			}, "\n"),
-			err: io.EOF,
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall(
-								"testing.(*T).Run",
-								Args{},
-								"/home/maruel/golang/go/src/testing/testing.go",
-								916),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall(
-								"foo/bar.TestArchiveFail.func1.2",
-								Args{},
-								"/home/maruel/go/foo/bar_test.go",
-								209),
-							newCall(
-								"foo/bar.TestArchiveFail",
-								Args{Values: []Arg{{Value: 0x3382000, Name: "#1", IsPtr: true}}},
-								"/home/maruel/go/src/foo/bar_test.go",
-								155),
-							newCall(
-								"testing.tRunner",
-								Args{Values: []Arg{{Value: 0x3382000, Name: "#1", IsPtr: true}, {Value: 0x1615bf8, IsPtr: true}}},
-								"/home/maruel/golang/go/src/testing/testing.go",
-								865),
-						},
-					},
-					ID:        8,
-					CreatorID: 1,
-					First:     true,
-				},
-			},
-		},
-
-		{
-			name:   "Race",
-			in:     []string{string(internaltest.StaticPanicRaceOutput())},
-			prefix: "GOTRACEBACK=all\n",
-			want: []*Goroutine{
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 180),
-							newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.panicDoRaceRead", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 164),
-							newCall("main.panicRace.func2", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 181),
-						},
-					},
-					ID:       9,
-					First:    true,
-					RaceAddr: 0xc0000180a8,
-				},
-				{
-					State: "running",
-					CreatedBy: Stack{
-						Calls: []Call{
-							newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 177),
-							newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
-						},
-					},
-					Stack: Stack{
-						Calls: []Call{
-							newCall("main.panicDoRaceWrite", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 159),
-							newCall("main.panicRace.func1", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 178),
-						},
-					},
-					ID:        8,
-					RaceWrite: true,
-					RaceAddr:  0xc0000180a8,
-				},
-			},
-		},
-
-		{
-			name: "RaceHdr1Err",
-			in: []string{
-				string(raceHeaderFooter),
-			},
-			prefix: string(raceHeaderFooter),
-			err:    io.EOF,
-		},
-
-		{
-			name: "RaceHdr2Err",
-			in: []string{
-				string(raceHeaderFooter),
-				"",
-			},
-			// TODO(maruel): This is incorrect.
-			prefix: "",
-			err:    io.EOF,
-		},
-
-		{
-			name: "RaceHdr3Err",
-			in: []string{
-				string(raceHeaderFooter),
-				string(raceHeader),
-			},
-			// TODO(maruel): This is incorrect.
-			prefix: "",
-			err:    io.EOF,
-		},
-
-		{
-			name: "RaceHdr4Err",
-			in: []string{
-				string(raceHeaderFooter),
-				string(raceHeader),
-				"",
-			},
-			// TODO(maruel): This is incorrect.
-			prefix: "",
-			err:    io.EOF,
-		},
-	}
-	for i, line := range data {
-		t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
-			t.Parallel()
-			prefix := bytes.Buffer{}
-			r := bytes.NewBufferString(strings.Join(line.in, "\n"))
-			s, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
-			compareErr(t, line.err, err)
-			if line.want == nil {
-				if s != nil {
-					t.Fatalf("unexpected %v", s)
-				}
-			} else {
-				if s == nil {
-					t.Fatalf("expected snapshot")
-				}
-				compareGoroutines(t, line.want, s.Goroutines)
+			}, "\n")
+			opts := DefaultOpts()
+			opts.LocalGOROOT = pathJoin(root, "go")
+			opts.LocalGOPATHs = nil
+			s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
 			}
-			compareString(t, line.prefix, prefix.String())
-			rest, err := io.ReadAll(r)
-			compareErr(t, nil, err)
-			compareString(t, line.suffix, string(suffix)+string(rest))
+			wantGomods := map[string]string{pathJoin(root, "lib"): "example.com/lib", pathJoin(root, "probe"): "example.com/probe"}
+			if diff := cmp.Diff(wantGomods, s.LocalGomods); diff != "" {
+				t.Errorf("LocalGomods (-want +got):\n%s", diff)
+			}
+			type frame struct {
+				Name     string
+				Location Location
+				Args     Args
+			}
+			calls := s.Goroutines[0].Ancestors[0].Stack.Calls
+			got := make([]frame, 0, len(calls))
+			for _, c := range calls {
+				got = append(got, frame{c.Func.Name, c.Location, c.Args})
+			}
+			want := []frame{
+				{"SetFinalizer", Stdlib, Args{Elided: true}},
+				{"Setup", GoMod, Args{Elided: true}},
+				{"main", GoMod, Args{Elided: true}},
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ancestor frames (-want +got):\n%s", diff)
+			}
+			c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
+			_ = c.augmentGoroutine(s.Goroutines[0])
+			if diff := cmp.Diff([]string{pathJoin(root, "probe", "main.go")}, slices.Collect(maps.Keys(c.parsed))); diff != "" {
+				t.Errorf("parsed files (-want +got):\n%s", diff)
+			}
 		})
-	}
-}
+	})
+	t.Run("GoRun", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		var err error
 
-func TestScanSnapshotSyntheticTwoSnapshots(t *testing.T) {
-	t.Parallel()
-	in := bytes.Buffer{}
-	in.WriteString("Ya\n")
-	in.Write(internaltest.PanicOutputs()["simple"])
-	in.WriteString("Ye\n")
-	in.Write(internaltest.PanicOutputs()["int"])
-	in.WriteString("Yo\n")
-	panicParseDir := getPanicParseDir(t)
-	ppDir := pathJoin(panicParseDir, "cmd", "panic")
+		p := filepath.Join(root, "main.go")
+		content := "package main\nfunc main() { panic(42) }\n"
+		if err = os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.CommandContext(t.Context(), "go", "run", p)
+		out, err := c.CombinedOutput()
+		if err == nil {
+			t.Fatal("expected failure")
+		}
+		prefix := bytes.Buffer{}
+		s, suffix, err := ScanSnapshot(bytes.NewReader(out), &prefix, defaultOpts())
+		compareErr(t, nil, err)
+		compareString(t, "panic: 42\n\n", prefix.String())
+		compareString(t, "exit status 2\n", string(suffix))
+		if s == nil {
+			t.Fatal("expected snapshot")
+		}
+		if runtime.GOOS == "windows" {
+			// On Windows, we must make the path to be POSIX style.
+			p = strings.ReplaceAll(p, pathSeparator, "/")
+		}
 
-	// First stack:
-	prefix := bytes.Buffer{}
-	s, suffix, err := ScanSnapshot(&in, &prefix, defaultOpts())
-	compareErr(t, nil, err)
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-	want := []*Goroutine{
-		{
-			State: "running",
-			Stack: Stack{
-				Calls: []Call{
-					newCallLocal(
-						"main.main",
-						Args{},
-						pathJoin(ppDir, "main.go"),
-						76,
-					),
+		want := []*Goroutine{
+			{
+				State: "running",
+				Stack: Stack{
+					Calls: []Call{
+						{
+							Func: Func{
+								Complete:   "main.main",
+								ImportPath: "main",
+								DirName:    "main",
+								Name:       "main",
+								IsExported: true,
+								IsPkgMain:  true,
+							},
+							RemoteSrcPath: p,
+							Line:          2,
+							SrcName:       "main.go",
+							DirSrc:        path.Base(path.Dir(p)) + "/main.go",
+							ImportPath:    "main",
+							Location:      LocationUnknown,
+						},
+					},
 				},
+				ID:    1,
+				First: true,
 			},
-			ID:    1,
-			First: true,
-		},
-	}
-	compareGoroutines(t, want, s.Goroutines)
-	compareString(t, "Ya\nGOTRACEBACK=all\npanic: simple\n\n", prefix.String())
+		}
+		compareGoroutines(t, want, s.Goroutines)
 
-	prefix.Reset()
-	r := io.MultiReader(bytes.NewReader(suffix), &in)
-	s, suffix, err = ScanSnapshot(r, &prefix, defaultOpts())
-	compareErr(t, nil, err)
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-	// This is a change detector on internal/main.go.
-	want = []*Goroutine{
-		{
-			State: "running",
-			Stack: Stack{
-				Calls: []Call{
-					newCallLocal(
-						"main.panicint",
-						Args{Values: []Arg{{Value: 42}}},
-						pathJoin(ppDir, "main.go"),
-						95,
-					),
-					newCallLocal(
-						"main.init.func9",
-						Args{},
-						pathJoin(ppDir, "main.go"),
-						405,
-					),
-					newCallLocal(
-						"main.main",
-						Args{},
-						pathJoin(ppDir, "main.go"),
-						78,
-					),
-				},
-			},
-			ID:    1,
-			First: true,
-		},
-	}
-	compareGoroutines(t, want, s.Goroutines)
-	compareString(t, "Ye\nGOTRACEBACK=all\npanic: 42\n\n", prefix.String())
-	compareString(t, "Yo\n", string(suffix))
+		if !s.guessPaths() {
+			t.Error("expected success")
+		}
+		want[0].Stack.Calls[0].LocalSrcPath = p
+		want[0].Stack.Calls[0].RelSrcPath = "main.go"
+		// This is not technically true, when using go run there's no need for a
+		// go.mod file, but I don't think it's worth handling specifically.
+		want[0].Stack.Calls[0].Location = GoMod
+		compareGoroutines(t, want, s.Goroutines)
+	})
+	// Runs github.com/maruel/panicparse/v2/cmd/panic with every supported panic
+	// mode.
+	t.Run("Panic", func(t *testing.T) {
+		t.Parallel()
+		cmds := internaltest.PanicOutputs()
+		want := map[string]int{
+			"chan_receive":              2,
+			"chan_send":                 2,
+			"goroutine_1":               2,
+			"goroutine_dedupe_pointers": 101,
+			"goroutine_100":             101,
+		}
+
+		panicParseDir := getPanicParseDir(t)
+		ppDir := pathJoin(panicParseDir, "cmd", "panic")
+
+		// Test runtime code. For those not in "custom", just assert that they
+		// succeed.
+		custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
+			"args_elided":         testPanicArgsElided,
+			"goroutine_ancestors": testPanicGoroutineAncestors,
+			"goroutine_creators":  testPanicGoroutineCreators,
+			"goroutine_labels":    testPanicGoroutineLabels,
+			"mismatched":          testPanicMismatched,
+			"race":                testPanicRace,
+			"str":                 testPanicStr,
+			"utf8":                testPanicUTF8,
+		}
+		if data, err := internaltest.PanicRaceOutput(); err != nil {
+			t.Run("race", func(t *testing.T) {
+				t.Parallel()
+				t.Skip(err)
+			})
+			delete(custom, "race")
+		} else {
+			cmds["race"] = data
+		}
+		// Make sure all custom handlers are showing up in cmds.
+		for n := range custom {
+			if _, ok := cmds[n]; !ok {
+				t.Fatalf("untested mode %q:\n%v", n, cmds[n])
+			}
+		}
+
+		for cmd, data := range cmds {
+			t.Run(cmd, func(t *testing.T) {
+				t.Parallel()
+				prefix := bytes.Buffer{}
+				s, suffix, err := ScanSnapshot(bytes.NewReader(data), &prefix, defaultOpts())
+				if err != nil && !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				if s == nil {
+					t.Fatal("context is nil")
+				}
+				if !s.guessPaths() {
+					t.Fatal("expected GuessPaths to work")
+				}
+				compareString(t, "", string(suffix))
+				if f := custom[cmd]; f != nil {
+					f(t, s, &prefix, ppDir)
+					return
+				}
+				e := want[cmd]
+				if e == 0 {
+					e = 1
+				}
+				if got := len(s.Goroutines); got != e {
+					t.Fatalf("unexpected Goroutines; want %d, got %d", e, got)
+				}
+			})
+		}
+	})
+	// Parses the panicweb output.
+	//
+	// panicweb is a separate binary from the rest of panic because importing the
+	// "net" package causes a background thread to be started, which breaks "panic
+	// asleep".
+	t.Run("Panicweb", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le" {
+			t.Skip("https://github.com/maruel/panicparse/issues/66")
+		}
+		prefix := bytes.Buffer{}
+		s, suffix, err := ScanSnapshot(bytes.NewReader(internaltest.PanicwebOutput()), &prefix, defaultOpts())
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		if s == nil {
+			t.Fatal("snapshot is nil")
+		}
+		compareString(t, "panic: Here's a snapshot of a normal web server.\n\n", prefix.String())
+		compareString(t, "", string(suffix))
+		if s.RemoteGOROOT != "" {
+			t.Fatalf("unexpected RemoteGOROOT: %q", s.RemoteGOROOT)
+		}
+		if !s.guessPaths() {
+			t.Error("expected success")
+		}
+		if s.RemoteGOROOT != strings.ReplaceAll(build.Default.GOROOT, "\\", "/") {
+			t.Fatalf("RemoteGOROOT mismatch; want:%q got:%q", build.Default.GOROOT, s.RemoteGOROOT)
+		}
+		if got := len(s.Goroutines); got < 30 {
+			t.Fatalf("unexpected Goroutines; want at least 30, got %d", got)
+		}
+		// The goal here is not to find the exact match since it'll change across
+		// OSes and Go versions, but to find some of the expected signatures.
+		pwebDir := pathJoin(getPanicParseDir(t), "cmd", "panicweb")
+		// Reduce the goroutines and categorize the signatures.
+		buckets := s.Aggregate(AnyPointer).Buckets
+		types := make([]panicwebSignatureType, 0, len(buckets))
+		for _, b := range buckets {
+			types = append(types, identifyPanicwebSignature(t, b, pwebDir))
+		}
+		// Count the expected types.
+		if v := pstCount(types, pstUnknown); v != 0 {
+			t.Fatalf("found %d unknown signatures", v)
+		}
+		if v := pstCount(types, pstMain); v != 1 {
+			t.Fatalf("found %d pstMain signatures", v)
+		}
+		if v := pstCount(types, pstURL1handler); v != 1 && v != 2 {
+			t.Fatalf("found %d URL1Handler signatures", v)
+		}
+		if v := pstCount(types, pstURL2handler); v != 1 && v != 2 {
+			t.Fatalf("found %d URL2Handler signatures", v)
+		}
+		if v := pstCount(types, pstClient); v == 0 {
+			t.Fatalf("found %d client signatures", v)
+		}
+		if v := pstCount(types, pstServe); v != 1 {
+			t.Fatalf("found %d serve signatures", v)
+		}
+		if v := pstCount(types, pstColorable); v != 1 {
+			t.Fatalf("found %d colorable signatures", v)
+		}
+		if v := pstCount(types, pstStdlib); v < 3 {
+			t.Fatalf("found %d stdlib signatures", v)
+		}
+	})
 }
 
-func TestSplitPath(t *testing.T) {
-	t.Parallel()
-	if p := splitPath(""); p != nil {
-		t.Fatalf("expected nil, got: %v", p)
-	}
-}
-
-func TestGetGOPATHs(t *testing.T) {
-	// This test cannot run in parallel.
-	t.Setenv("GOPATH", "")
-	if p := getGOPATHs(); len(p) != 1 {
-		// It's the home directory + /go.
-		t.Fatalf("expected only one path: %v", p)
-	}
-
-	root := t.TempDir()
-	t.Setenv("GOPATH", filepath.Join(root, "a")+string(filepath.ListSeparator)+filepath.Join(root, "b")+string(filepath.Separator))
-	if p := getGOPATHs(); len(p) != 2 {
-		t.Fatalf("expected two paths: %v", p)
-	}
-}
-
-// TestGomoduleComplex is an integration test that creates a non-trivial tree
-// of go modules using the "replace" statement.
+// TestGomoduleComplex is an integration test of ScanSnapshot that creates a
+// non-trivial tree of go modules using the "replace" statement. It is not a
+// subtest of TestScanSnapshot since it sets environment variables, which a
+// parallel test cannot.
 func TestGomoduleComplex(t *testing.T) {
 	// This test cannot run in parallel.
 	root := t.TempDir()
@@ -2783,7 +3171,7 @@ func TestGomoduleComplex(t *testing.T) {
 					{
 						Func:          newFunc("example.com/pkg1/internal.CallCallDie"),
 						RemoteSrcPath: pathJoin(rootRemote, "pkg1", "internal", "int.go"),
-						Line:          2,
+						Line:          4,
 						SrcName:       "int.go",
 						DirSrc:        "internal/int.go",
 						// Since this was found locally as a go module using the remote
@@ -2812,238 +3200,2908 @@ func TestGomoduleComplex(t *testing.T) {
 			First: true,
 		},
 	}
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutines(t, want, s.Goroutines)
 }
 
-func TestGoRun(t *testing.T) {
+func TestSnapshot(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	var err error
-
-	p := filepath.Join(root, "main.go")
-	content := "package main\nfunc main() { panic(42) }\n"
-	if err = os.WriteFile(p, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c := exec.CommandContext(t.Context(), "go", "run", p)
-	out, err := c.CombinedOutput()
-	if err == nil {
-		t.Fatal("expected failure")
-	}
-	prefix := bytes.Buffer{}
-	s, suffix, err := ScanSnapshot(bytes.NewReader(out), &prefix, defaultOpts())
-	compareErr(t, nil, err)
-	compareString(t, "panic: 42\n\n", prefix.String())
-	compareString(t, "exit status 2\n", string(suffix))
-	if s == nil {
-		t.Fatal("expected snapshot")
-	}
-	if runtime.GOOS == "windows" {
-		// On Windows, we must make the path to be POSIX style.
-		p = strings.ReplaceAll(p, pathSeparator, "/")
-	}
-
-	want := []*Goroutine{
-		{
-			State: "running",
-			Stack: Stack{
-				Calls: []Call{
-					{
-						Func: Func{
-							Complete:   "main.main",
-							ImportPath: "main",
-							DirName:    "main",
-							Name:       "main",
-							IsExported: true,
-							IsPkgMain:  true,
-						},
-						RemoteSrcPath: p,
-						Line:          2,
-						SrcName:       "main.go",
-						DirSrc:        path.Base(path.Dir(p)) + "/main.go",
-						ImportPath:    "main",
-						Location:      LocationUnknown,
-					},
-				},
-			},
-			ID:    1,
-			First: true,
-		},
-	}
-	similarGoroutines(t, want, s.Goroutines)
-
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-	want[0].Stack.Calls[0].LocalSrcPath = p
-	want[0].Stack.Calls[0].RelSrcPath = "main.go"
-	// This is not technically true, when using go run there's no need for a
-	// go.mod file, but I don't think it's worth handling specifically.
-	want[0].Stack.Calls[0].Location = GoMod
-	similarGoroutines(t, want, s.Goroutines)
-}
-
-// TestPanic runs github.com/maruel/panicparse/v2/cmd/panic with every
-// supported panic modes.
-func TestPanic(t *testing.T) {
-	t.Parallel()
-	cmds := internaltest.PanicOutputs()
-	want := map[string]int{
-		"chan_receive":              2,
-		"chan_send":                 2,
-		"goroutine_1":               2,
-		"goroutine_dedupe_pointers": 101,
-		"goroutine_100":             101,
-	}
-
-	panicParseDir := getPanicParseDir(t)
-	ppDir := pathJoin(panicParseDir, "cmd", "panic")
-
-	// Test runtime code. For those not in "custom", just assert that they
-	// succeed.
-	custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
-		"args_elided":         testPanicArgsElided,
-		"goroutine_ancestors": testPanicGoroutineAncestors,
-		"goroutine_creators":  testPanicGoroutineCreators,
-		"goroutine_labels":    testPanicGoroutineLabels,
-		"mismatched":          testPanicMismatched,
-		"race":                testPanicRace,
-		"str":                 testPanicStr,
-		"utf8":                testPanicUTF8,
-	}
-	if data, err := internaltest.PanicRaceOutput(); err != nil {
-		t.Run("race", func(t *testing.T) {
-			t.Skip(err)
-		})
-		delete(custom, "race")
-	} else {
-		cmds["race"] = data
-	}
-	// Make sure all custom handlers are showing up in cmds.
-	for n := range custom {
-		if _, ok := cmds[n]; !ok {
-			t.Fatalf("untested mode %q:\n%v", n, cmds[n])
-		}
-	}
-
-	for cmd, data := range cmds {
-		t.Run(cmd, func(t *testing.T) {
+	t.Run("Aggregate", func(t *testing.T) {
+		t.Parallel()
+		t.Run("NotAggressive", func(t *testing.T) {
 			t.Parallel()
-			prefix := bytes.Buffer{}
-			s, suffix, err := ScanSnapshot(bytes.NewReader(data), &prefix, defaultOpts())
-			if err != nil && !errors.Is(err, io.EOF) {
+			// 2 goroutines with similar but not exact same signature.
+			data := []string{
+				"panic: runtime error: index out of range",
+				"",
+				"goroutine 6 [chan receive]:",
+				"main.mainImpl.func1({0x11000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"",
+				"goroutine 7 [chan receive]:",
+				"main.mainImpl.func1({0x21000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"",
+			}
+			s, suffix, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
 				t.Fatal(err)
 			}
 			if s == nil {
-				t.Fatal("context is nil")
+				t.Fatal("expected snapshot")
 			}
-			if !s.guessPaths() {
-				t.Fatal("expected GuessPaths to work")
+			want := []*Bucket{
+				{
+					State: "chan receive",
+					Stack: Stack{
+						Calls: []Call{
+							newCall(
+								"main.mainImpl.func1",
+								Args{Values: []Arg{
+									{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: 0x11000000, IsPtr: true}, {Value: 2}},
+									}},
+									{Value: 3},
+								}},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								72),
+						},
+					},
+					IDs:   []int{6},
+					First: true,
+				},
+				{
+					State: "chan receive",
+					Stack: Stack{
+						Calls: []Call{
+							newCall(
+								"main.mainImpl.func1",
+								Args{Values: []Arg{
+									{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: 0x21000000, Name: "#1", IsPtr: true}, {Value: 2}},
+									}},
+									{Value: 3},
+								}},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								72),
+						},
+					},
+					IDs: []int{7},
+				},
+			}
+			a := s.Aggregate(ExactLines)
+			compareBuckets(t, want, a.Buckets)
+			if a.Snapshot != s {
+				t.Fatal("unexpected snapshot")
 			}
 			compareString(t, "", string(suffix))
-			if f := custom[cmd]; f != nil {
-				f(t, s, &prefix, ppDir)
-				return
+		})
+		t.Run("ExactMatching", func(t *testing.T) {
+			t.Parallel()
+			// 3 goroutines with the exact same signature, created by the same function
+			// from different goroutines, with different labels.
+			data := []string{
+				"panic: runtime error: index out of range",
+				"",
+				"goroutine 6 [chan receive] {a: 1, b: x}:",
+				"main.mainImpl.func1({0x11000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"created by main.mainImpl in goroutine 3",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+				"",
+				"goroutine 7 [chan receive] {a: 1, b: y}:",
+				"main.mainImpl.func1({0x11000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"created by main.mainImpl in goroutine 1",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+				"",
+				"goroutine 8 [chan receive] {a: 1}:",
+				"main.mainImpl.func1({0x11000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"created by main.mainImpl in goroutine 3",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+				"",
 			}
-			e := want[cmd]
-			if e == 0 {
-				e = 1
+			s, suffix, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
 			}
-			if got := len(s.Goroutines); got != e {
-				t.Fatalf("unexpected Goroutines; want %d, got %d", e, got)
+			if s == nil {
+				t.Fatal("expected snapshot")
+			}
+			want := []*Bucket{
+				{
+					State: "chan receive",
+					CreatedBy: Stack{
+						Calls: []Call{
+							newCall(
+								"main.mainImpl",
+								Args{},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								74),
+						},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCall(
+								"main.mainImpl.func1",
+								Args{Values: []Arg{
+									{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: 0x11000000, Name: "#1", IsPtr: true}, {Value: 2}},
+									}},
+									{Value: 3},
+								}},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								72),
+						},
+					},
+					IDs:        []int{6, 7, 8},
+					CreatorIDs: []int{1, 3},
+					Labels:     []Label{{Key: "a", Value: "1"}},
+					First:      true,
+				},
+			}
+			compareBuckets(t, want, s.Aggregate(ExactLines).Buckets)
+			compareString(t, "", string(suffix))
+			t.Run("ancestors", func(t *testing.T) {
+				t.Parallel()
+				s := getAncestorsSnapshot(t)
+				const mainGo = "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go"
+				want := []*Bucket{
+					{
+						State: "sleep",
+						CreatedBy: Stack{
+							Calls: []Call{newCall("main.spawnSleepers", Args{}, mainGo, 218)},
+						},
+						Ancestors: []Ancestor{
+							{
+								Stack: Stack{
+									Calls: []Call{
+										newCall("main.spawnSleepers", Args{Elided: true}, mainGo, 218),
+										newCall("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 206),
+									},
+								},
+								CreatedBy: Stack{
+									Calls: []Call{newCall("main.panicGoroutineCreators", Args{}, mainGo, 204)},
+								},
+							},
+							{
+								Stack: Stack{
+									Calls: []Call{newCall("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 204)},
+								},
+							},
+						},
+						Stack: Stack{
+							Calls: []Call{
+								newCall("time.Sleep", Args{Values: []Arg{ptr64(0xdf8475800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+								newCall("main.spawnSleepers.func1", Args{}, mainGo, 220),
+							},
+						},
+						IDs:                []int{9, 17},
+						CreatorIDs:         []int{7, 8},
+						AncestorCreatorIDs: [][]int{{1}},
+						First:              true,
+					},
+				}
+				compareBuckets(t, want, s.Aggregate(ExactLines).Buckets)
+			})
+			t.Run("ancestors differ", func(t *testing.T) {
+				t.Parallel()
+				// Captured from go1.27.5 with GODEBUG=tracebackancestors=2: goroutine 1,
+				// then 2 goroutines with the same stack and creator, whose creators were
+				// created by different calls. Their buckets tie and neither holds First.
+				data := []string{
+					"goroutine 1 [running]:",
+					"main.main()",
+					"\t/gopath/src/probe/main.go:54 +0xb8",
+					"",
+					"goroutine 17 [select (no cases)]:",
+					"main.shared.func1()",
+					"\t/gopath/src/probe/main.go:36 +0xf",
+					"created by main.shared in goroutine 7",
+					"\t/gopath/src/probe/main.go:36 +0x25",
+					"[originating from goroutine 7]:",
+					"main.shared(...)",
+					"\t/gopath/src/probe/main.go:35 +0x25",
+					"created by main.main",
+					"\t/gopath/src/probe/main.go:51 +0x8d",
+					"",
+					"goroutine 9 [select (no cases)]:",
+					"main.shared.func1()",
+					"\t/gopath/src/probe/main.go:36 +0xf",
+					"created by main.shared in goroutine 8",
+					"\t/gopath/src/probe/main.go:36 +0x25",
+					"[originating from goroutine 8]:",
+					"main.shared(...)",
+					"\t/gopath/src/probe/main.go:35 +0x25",
+					"created by main.main",
+					"\t/gopath/src/probe/main.go:52 +0x99",
+					"",
+				}
+				s, _, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				// Aggregate ranges over a map, so an order that depends on it fails in
+				// some of the runs.
+				for range 100 {
+					buckets := s.Aggregate(AnyValue).Buckets
+					got := make([][]int, 0, len(buckets))
+					for _, b := range buckets {
+						got = append(got, b.IDs)
+					}
+					if diff := cmp.Diff([][]int{{1}, {9}, {17}}, got); diff != "" {
+						t.Fatalf("Bucket IDs mismatch (-want +got):\n%s", diff)
+					}
+				}
+			})
+		})
+		t.Run("Aggressive", func(t *testing.T) {
+			t.Parallel()
+			// 3 goroutines with similar signatures, sharing no label.
+			data := []string{
+				"panic: runtime error: index out of range",
+				"",
+				"goroutine 6 [chan receive, 10 minutes] {a: 1}:",
+				"main.mainImpl.func1({0x11000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"",
+				"goroutine 7 [chan receive, 50 minutes] {a: 2}:",
+				"main.mainImpl.func1({0x21000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"",
+				"goroutine 8 [chan receive, 100 minutes]:",
+				"main.mainImpl.func1({0x31000000, 0x2}, 0x3)",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+				"",
+			}
+			s, suffix, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			if s == nil {
+				t.Fatal("expected snapshot")
+			}
+			want := []*Bucket{
+				{
+					State:    "chan receive",
+					SleepMin: 10,
+					SleepMax: 100,
+					Stack: Stack{
+						Calls: []Call{
+							newCall(
+								"main.mainImpl.func1",
+								Args{Values: []Arg{
+									{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: 0x11000000, Name: "*", IsPtr: true}, {Value: 2}},
+									}},
+									{Value: 3},
+								}},
+								"/gopath/src/github.com/maruel/panicparse/stack/stack.go",
+								72),
+						},
+					},
+					IDs:   []int{6, 7, 8},
+					First: true,
+				},
+			}
+			compareBuckets(t, want, s.Aggregate(AnyPointer).Buckets)
+			compareString(t, "", string(suffix))
+			t.Run("cgo", func(t *testing.T) {
+				t.Parallel()
+				// 3 goroutines in C without a symbolizer; the program counter tells apart
+				// frames that print the same otherwise, and merging keeps it.
+				data := []string{
+					"goroutine 6 [syscall, locked to thread]:",
+					"non-Go function at pc=0x485c3e",
+					"main._Cfunc_crashC(0x1)",
+					"\t_cgo_gotypes.go:82 +0x45",
+					"",
+					"goroutine 7 [syscall, locked to thread]:",
+					"non-Go function at pc=0x485c3e",
+					"main._Cfunc_crashC(0x2)",
+					"\t_cgo_gotypes.go:82 +0x45",
+					"",
+					"goroutine 8 [syscall, locked to thread]:",
+					"non-Go function at pc=0x485c5b",
+					"main._Cfunc_crashC(0x1)",
+					"\t_cgo_gotypes.go:82 +0x45",
+					"",
+				}
+				s, _, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+				if !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				want := []*Bucket{
+					{
+						State:  "syscall",
+						Locked: true,
+						Stack: Stack{
+							Calls: []Call{{PC: 0x485c3e, Args: Args{Values: []Arg{}}}, newCall("main._Cfunc_crashC", Args{Values: []Arg{{Name: "*", Value: 1}}}, "_cgo_gotypes.go", 82)},
+						},
+						IDs:   []int{6, 7},
+						First: true,
+					},
+					{
+						State:  "syscall",
+						Locked: true,
+						Stack: Stack{
+							Calls: []Call{{PC: 0x485c5b}, newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 1}}}, "_cgo_gotypes.go", 82)},
+						},
+						IDs: []int{8},
+					},
+				}
+				compareBuckets(t, want, s.Aggregate(AnyValue).Buckets)
+			})
+		})
+		t.Run("DeadlockPanic", func(t *testing.T) {
+			t.Parallel()
+			// Test for crash found at https://github.com/maruel/panicparse/issues/56.
+			data := []string{
+				"panic: deadlock detected at fmut",
+				"",
+				"goroutine 11 [select, 55 minutes]:",
+				"foo.Bar()",
+				"  foo/foo.go:467 +0x2b8",
+				"foo.baz(0x3)",
+				"  foo/foo.go:643 +0x69",
+				"created by foo.main in goroutine 1",
+				"  foo/foo.go:631 +0x4b",
+				"",
+				"goroutine 52 [select, 55 minutes]:",
+				"foo.Bar()",
+				"  foo/foo.go:467 +0x2b8",
+				"created by foo.bozo in goroutine 1",
+				"  foo/foo.go:420 +0x33",
+				"",
+				"goroutine 55 [select, 55 minutes]:",
+				"foo.Bar()",
+				"  foo/foo.go:467 +0x2b8",
+				"foo.baz(0x1)",
+				"  foo/foo.go:643 +0x69",
+				"created by foo.main in goroutine 1",
+				"  foo/foo.go:631 +0x4b",
+			}
+			s, suffix, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			if s == nil {
+				t.Fatal("expected snapshot")
+			}
+			want := []*Bucket{
+				{
+					State: "select",
+					CreatedBy: Stack{Calls: []Call{
+						{
+							Func:          Func{Complete: "foo.main", ImportPath: "foo", DirName: "foo", Name: "main"},
+							RemoteSrcPath: "foo/foo.go",
+							Line:          631,
+							SrcName:       "foo.go",
+							ImportPath:    "foo",
+						},
+					}},
+					SleepMin: 55,
+					SleepMax: 55,
+					Stack: Stack{
+						Calls: []Call{
+							{
+								Func: Func{
+									Complete:   "foo.Bar",
+									ImportPath: "foo",
+									DirName:    "foo",
+									Name:       "Bar",
+									IsExported: true,
+								},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          467,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+							{
+								Func:          Func{Complete: "foo.baz", ImportPath: "foo", DirName: "foo", Name: "baz"},
+								Args:          Args{Values: []Arg{{Value: 3}}},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          643,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+						},
+					},
+					IDs:        []int{11},
+					CreatorIDs: []int{1},
+					First:      true,
+				},
+				{
+					State: "select",
+					CreatedBy: Stack{Calls: []Call{
+						{
+							Func:          Func{Complete: "foo.main", ImportPath: "foo", DirName: "foo", Name: "main"},
+							RemoteSrcPath: "foo/foo.go",
+							Line:          631,
+							SrcName:       "foo.go",
+							ImportPath:    "foo",
+						},
+					}},
+					SleepMin: 55,
+					SleepMax: 55,
+					Stack: Stack{
+						Calls: []Call{
+							{
+								Func: Func{
+									Complete:   "foo.Bar",
+									ImportPath: "foo",
+									DirName:    "foo",
+									Name:       "Bar",
+									IsExported: true,
+								},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          467,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+							{
+								Func:          Func{Complete: "foo.baz", ImportPath: "foo", DirName: "foo", Name: "baz"},
+								Args:          Args{Values: []Arg{{Value: 1}}},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          643,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+						},
+					},
+					IDs:        []int{55},
+					CreatorIDs: []int{1},
+				},
+				{
+					State: "select",
+					CreatedBy: Stack{
+						Calls: []Call{
+							{
+								Func:          Func{Complete: "foo.bozo", ImportPath: "foo", DirName: "foo", Name: "bozo"},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          420,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+						},
+					},
+					SleepMin: 55,
+					SleepMax: 55,
+					Stack: Stack{
+						Calls: []Call{
+							{
+								Func: Func{
+									Complete:   "foo.Bar",
+									ImportPath: "foo",
+									DirName:    "foo",
+									Name:       "Bar",
+									IsExported: true,
+								},
+								RemoteSrcPath: "foo/foo.go",
+								Line:          467,
+								SrcName:       "foo.go",
+								ImportPath:    "foo",
+							},
+						},
+					},
+					IDs:        []int{52},
+					CreatorIDs: []int{1},
+				},
+			}
+			compareBuckets(t, want, s.Aggregate(AnyPointer).Buckets)
+			compareString(t, "", string(suffix))
+		})
+	})
+	t.Run("augment", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			gm := map[string]string{"/root": "main"}
+			newCallSrc := func(f string, a Args, s string, l int) Call {
+				c := newCall(f, a, s, l)
+				// Simulate findRoots().
+				if !c.updateLocations(goroot, goroot, gm, gopaths) {
+					t.Fatalf("c.updateLocations(%v, %v, %v, %v) failed on %s", goroot, goroot, gm, gopaths, s)
+				}
+				return c
+			}
+
+			// For test case "negative int32".
+			negInt := uint64(4294967173)
+			negPtr := false
+			if bits.UintSize == 64 {
+				negInt = 828928688005
+				negPtr = true
+			}
+
+			type testCase struct {
+				name  string
+				input string
+				// Due to inlining, the stack trace may (it depends on tool chain version)
+				// not contain much information about the arguments and shows as elided.
+				// Non-pointer call may show an elided argument, while there was no
+				// argument listed before.
+				mayBeInlined bool
+				// archBlock lists the CPU architectures to skip this test case on.
+				//
+				// Many test are hard to parse in 32 bits. Eventually we should fix these
+				// but I don't have time for this.
+				//
+				// The list is based on https://github.com/maruel/panicparse/issues/80.
+				// I was able to locally reproduce amd64 and 386 but not the rest.
+				archBlock goarchList
+				want      Stack
+			}
+			data := []testCase{
+				{
+					"local function doesn't interfere",
+					`func main() {
+						f("yo")
+					}
+					func f(s string) {
+						a := func(i int) int {
+							return 1 + i
+						}
+						_ = a(3)
+						panic("ooh")
+					}`,
+					// The function became inlinable in go 1.17.
+					true,
+					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 2}},
+									}}},
+									Processed: []string{"string(0x2fffffff, len=2)"},
+								},
+								"/root/main.go",
+								10),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"func",
+					`func main() {
+						f(func() string { return "ooh" })
+					}
+					func f(a func() string) {
+						panic(a())
+					}`,
+					true,
+					goarchList{"arm"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"func(0x2fffffff)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"func ellipsis",
+					`func main() {
+						f(func() string { return "ooh" })
+					}
+					func f(a ...func() string) {
+						panic(a[0]())
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 1}, {Value: 1}},
+									}}},
+									Processed: []string{"[]func(0x2fffffff len=1 cap=1)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"interface{}",
+					`func main() {
+						f(make([]interface{}, 5, 7))
+					}
+					func f(a []interface{}) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 5}, {Value: 7}},
+									}}},
+									Processed: []string{"[]interface{}(0x2fffffff len=5 cap=7)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"[]int",
+					`func main() {
+						f(make([]int, 5, 7))
+					}
+					func f(a []int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 5}, {Value: 7}},
+									}}},
+									Processed: []string{"[]int(0x2fffffff len=5 cap=7)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"[]interface{}",
+					`func main() {
+						f([]interface{}{"ooh"})
+					}
+					func f(a []interface{}) {
+						panic(a[0].(string))
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 1}, {Value: 1}},
+									}}},
+									Processed: []string{"[]interface{}(0x2fffffff len=1 cap=1)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"map[int]int",
+					`func main() {
+						f(map[int]int{1: 2})
+					}
+					func f(a map[int]int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"map[int]int(0x2fffffff)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"map[interface{}]interface{}",
+					`func main() {
+						f(make(map[interface{}]interface{}))
+					}
+					func f(a map[interface{}]interface{}) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"map[interface{}]interface{}(0x2fffffff)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"chan int",
+					`func main() {
+						f(make(chan int))
+					}
+					func f(a chan int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"chan int(0x2fffffff)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"chan interface{}",
+					`func main() {
+						f(make(chan interface{}))
+					}
+					func f(a chan interface{}) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"chan interface{}(0x2fffffff)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"nested composite types",
+					`func main() {
+						f([1][1]int{{7}}, map[string][]int{}, make(chan int), make(chan int), &[]T{})
+					}
+					type T struct{}
+					func f(a [1][1]int, m map[string][]int, r <-chan int, s chan<- int, p *[]T) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}}}}},
+										{Value: pointer, IsPtr: true},
+										{Value: pointer, IsPtr: true},
+										{Value: pointer, IsPtr: true},
+										{Value: pointer, IsPtr: true},
+									},
+									Processed: []string{
+										"[1][1]int{[1]int{7}}", "map[string][]int(0x2fffffff)", "<-chan int(0x2fffffff)", "chan<- int(0x2fffffff)",
+										"*[]T(0x2fffffff)",
+									},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"generic instantiations",
+					`func main() {
+						f(List[int]{}, Map[string, []int]{})
+					}
+					type List[E any] struct{ p *E }
+					type Map[K comparable, V any] struct{ m map[K]V }
+					func f(l List[int], m Map[string, []int]) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{}}}},
+									},
+									Processed: []string{"List[int]{*E(0x0)}", "Map[string,[]int]{map[K]V(0x0)}"},
+								},
+								"/root/main.go",
+								8),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				// The runtime prints the instantiation dictionary in place of the receiver
+				// of a method of a generic type.
+				{
+					"generic non-pointer method",
+					`func main() {
+						G[int]{}.f(42)
+					}
+					type G[E any] struct{ e E }
+					func (g G[E]) f(n int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.G[...].f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
+									Processed: []string{"dict=0x2fffffff", "42"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"generic pointer method",
+					`func main() {
+						new(G[int]).f(42)
+					}
+					type G[E any] struct{ e E }
+					func (g *G[E]) f(n int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.(*G[...]).f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
+									Processed: []string{"dict=0x2fffffff", "42"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"anonymous struct, constant length and func types",
+					`const N = 2
+					func main() {
+						f(struct{ a int }{42}, [N]int{3, 4}, nil)
+					}
+					func f(s struct{ a int }, a [N]int, fn func(int) string) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 3}, {Value: 4}}}},
+										{},
+									},
+									Processed: []string{"struct{...}{42}", "[N]int{3, 4}", "func(0x0)"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"non-pointer method",
+					`func main() {
+						var s S
+						s.f()
+					}
+					type S struct {}
+					func (s S) f() {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.S.f",
+								Args{
+									Values:    []Arg{{IsAggregate: true, Fields: Args{}}},
+									Processed: []string{"S{}"},
+								},
+								"/root/main.go",
+								8),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"non-pointer method with zero-size and pointer-word arguments",
+					`func main() {
+						var c chan struct{}
+						var m map[string]int
+						var fn func()
+						V{7}.f(struct{}{}, E{}, [0]int{}, c, m, fn, 42, struct{}{})
+					}
+					type V struct{ i int }
+					type E struct{}
+					func (v V) f(a struct{}, e E, z [0]int, c chan struct{}, m map[string]int, fn func(), n int, b struct{}) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.V.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+										{IsAggregate: true},
+										{IsAggregate: true},
+										{IsAggregate: true},
+										{},
+										{},
+										{},
+										{Value: 42},
+										{IsAggregate: true},
+									},
+									Processed: []string{
+										"V{7}", "struct{}{}", "E{}", "[0]int{}", "chan struct{}(0x0)", "map[string]int(0x0)", "func(0x0)", "42",
+										"struct{}{}",
+									},
+								},
+								"/root/main.go",
+								11),
+							newCallSrc("main.main", Args{}, "/root/main.go", 6),
+						},
+					},
+				},
+				{
+					"pointer method",
+					`func main() {
+						var s S
+						s.f()
+					}
+					type S struct {}
+					func (s *S) f() {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.(*S).f",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"*S(0x2fffffff)"},
+								},
+								"/root/main.go",
+								8),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"one-line method",
+					`func main() {
+						V{7}.f(struct{}{}, 42)
+					}
+					type V struct{ i int }
+					func (v V) f(a struct{}, n int) { panic("ooh") }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.V.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+										{IsAggregate: true},
+										{Value: 42},
+									},
+									Processed: []string{"V{7}", "struct{}{}", "42"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"methods through an alias receiver",
+					`func main() {
+						(&A{7}).g(41)
+					}
+					type T struct{ i int }
+					type A = T
+					func (a *A) g(n int) { a.f(n + 1) }
+					func (a A) f(n int) { panic("ooh") }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.T.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+										{Value: 42},
+									},
+									Processed: []string{"A{7}", "42"},
+								},
+								"/root/main.go",
+								8),
+							newCallSrc(
+								"main.(*T).g",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 41}},
+									Processed: []string{"*A(0x2fffffff)", "41"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"method through an alias of a pointer type",
+					`func main() {
+						P(&T{7}).m(42, true)
+					}
+					type T struct{ i int }
+					type P = *T
+					func (p P) m(n int, ok bool) { panic("ooh") }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.(*T).m",
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}, {Value: 1}},
+									Processed: []string{"P(0x2fffffff)", "42", "true"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"two functions on one line",
+					`func main() {
+						f(41)
+					}
+					func f(n int) { g("ooh", n+1) }; func g(s string, n int) { panic(s) }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.g",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{Value: 42},
+									},
+									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+								},
+								"/root/main.go",
+								5),
+							newCallSrc("main.f", Args{Values: []Arg{{Value: 41}}, Processed: []string{"41"}}, "/root/main.go", 5),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"closure with arguments",
+					`func main() {
+						f(9)
+					}
+					func f(b byte) {
+						func(s string, n int) {
+							panic(s)
+						}("ooh", 42)
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f.func1",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{Value: 42},
+									},
+									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 8),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"closure on its declaration line",
+					`func main() {
+						f(9)
+					}
+					func f(b byte) { func(s string, n int) { panic(s) }("ooh", 42) }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f.func1",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{Value: 42},
+									},
+									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+								},
+								"/root/main.go",
+								5),
+							newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 5),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"closures sharing a line are not decoded",
+					`func main() {
+						f(9)
+					}
+					func f(b byte) { func(n int) {}(1); func(s string, n int) { panic(s) }("ooh", 42) }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f.func2",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{Value: 42},
+									},
+								},
+								"/root/main.go",
+								5),
+							newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 5),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"string",
+					`func main() {
+					  f("ooh")
+					}
+					func f(s string) {
+						panic(s)
+					}`,
+					true,
+					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}},
+									}}},
+									Processed: []string{"string(0x2fffffff, len=3)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"string and int",
+					`func main() {
+					  f("ooh", 42)
+					}
+					func f(s string, i int) {
+						panic(s)
+					}`,
+					true,
+					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}},
+										}},
+										{Value: 42},
+									},
+									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"values are elided",
+					`func main() {
+						f(0, 0, 0, 0, 0, 0, 0, 0, 42, 43, 44, 45, nil)
+					}
+					func f(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12 int, s13 interface{}) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{}, {}, {}, {}, {}, {}, {}, {}, {Value: 42}, {Value: 43}},
+									Processed: []string{"0", "0", "0", "0", "0", "0", "0", "0", "42", "43"},
+									Elided:    true,
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"error",
+					`import "errors"
+					func main() {
+						f(errors.New("ooh"))
+					}
+					func f(err error) {
+						panic(err.Error())
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: pointer, IsPtr: true}},
+									}}},
+									Processed: []string{"error{0x2fffffff, 0x2fffffff}"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"error unnamed",
+					`import "errors"
+					func main() {
+						f(errors.New("ooh"))
+					}
+					func f(error) {
+						panic("ooh")
+					}`,
+					true,
+					goarchList{"386", "arm", "arm64", "mipsle", "mips64le", "ppc64le", "riscv64", "s390x"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: pointer, IsPtr: true},
+											{Value: pointer, IsPtr: true},
+										},
+									}}},
+									Processed: []string{"error{0x2fffffff, 0x2fffffff}"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"float32",
+					`func main() {
+						f(0.5)
+					}
+					func f(v float32) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								// The value is NOT a pointer but floating point encoding is not
+								// deterministic.
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"0.5"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"float64",
+					`func main() {
+						f(0.5)
+					}
+					func f(v float64) {
+						panic("ooh")
+					}`,
+					true,
+					goarchList{"386", "arm", "mipsle"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								// The value is NOT a pointer but floating point encoding is not
+								// deterministic.
+								Args{
+									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Processed: []string{"0.5"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"uint",
+					`func main() {
+						f(123)
+					}
+					func f(v uint) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: 123}},
+									Processed: []string{"123"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"negative int32",
+					`func main() {
+						f(-123)
+					}
+					func f(v int32) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: negInt, IsPtr: negPtr}},
+									Processed: []string{"-123"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"array",
+					`func main() {
+						f([3]byte{2, 3, 4})
+					}
+					func f(v2 [3]byte) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{{Value: 2}, {Value: 3}, {Value: 4}},
+										}},
+									},
+									Processed: []string{"[3]byte{2, 3, 4}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"deeply nested aggregate type",
+					`func main() {
+						f(a{b{c{d{13}}}})
+					}
+					func f(v a) {
+						panic("ooh")
+					}
+					type a struct{ b }
+					type b struct{ c }
+					type c struct{ d }
+					type d struct{ i int }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{IsAggregate: true, Fields: Args{
+											Values: []Arg{{IsAggregate: true, Fields: Args{
+												Values: []Arg{{IsAggregate: true, Fields: Args{
+													Values: []Arg{{Value: 13}},
+												}}},
+											}}},
+										}}},
+									}}},
+									Processed: []string{"a{b{c{d{13}}}}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"deeply nested aggregate type with elision",
+					`func main() {
+						f(a{b{c{d{e{13}}}}})
+					}
+					func f(v a) {
+						panic("ooh")
+					}
+					type a struct{ b }
+					type b struct{ c }
+					type c struct{ d }
+					type d struct{ e }
+					type e struct{ i int }`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{{IsAggregate: true, Fields: Args{
+											Values: []Arg{{IsAggregate: true, Fields: Args{
+												Values: []Arg{{IsAggregate: true, Fields: Args{
+													Values: []Arg{{IsAggregate: true, Fields: Args{
+														Elided: true,
+													}}},
+												}}},
+											}}},
+										}}},
+									}}},
+									Processed: []string{"a{...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"named scalar types",
+					`func main() {
+						f(7, true, 1.5)
+					}
+					type I int
+					type B bool
+					type F float64
+					func f(i I, b B, x F) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{{Value: 7}, {Value: 1}, ptr64(0x3ff8000000000000, "")},
+									Processed: []string{"I(7)", "B(true)", "F(1.5)"},
+								},
+								"/root/main.go",
+								9),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"struct with mixed fields",
+					`func main() {
+						f(M{42, true, "abc", 1.5})
+					}
+					type M struct {
+						N  int
+						OK bool
+						S  string
+						F  float64
+					}
+					func f(m M) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{
+										{Value: 42},
+										{Value: 1},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										ptr64(0x3ff8000000000000, ""),
+									}}}},
+									Processed: []string{"M{42, true, string(0x2fffffff, len=3), 1.5}"},
+								},
+								"/root/main.go",
+								12),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"nested and embedded structs, arrays",
+					`func main() {
+						f(Out{In{1, 2}, nil, -3}, Emb{In{4, 5}, 6}, [2]int{7, 8})
+					}
+					type In struct{ A, B int }
+					type Out struct {
+						In In
+						P  *In
+						X  int8
+					}
+					type Emb struct {
+						In
+						Z uint16
+					}
+					func f(o Out, e Emb, a [2]int) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{
+											{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}},
+											{},
+											{Value: 0xfd},
+										}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{
+											{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 4}, {Value: 5}}}},
+											{Value: 6},
+										}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}, {Value: 8}}}},
+									},
+									Processed: []string{"Out{In{1, 2}, *In(0x0), -3}", "Emb{In{4, 5}, 6}", "[2]int{7, 8}"},
+								},
+								"/root/main.go",
+								16),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"array of structs",
+					`func main() {
+						f([2]P{{1, 2}, {3, 4}})
+					}
+					type P struct{ X, Y int }
+					func f(a [2]P) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 3}, {Value: 4}}}},
+									}}}},
+									Processed: []string{"[2]P{P{1, 2}, P{3, 4}}"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"complex numbers and a nil interface",
+					`func main() {
+						f(1+2i, 3-4i, nil)
+					}
+					func f(a complex128, b complex64, err error) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{
+											ptr64(0x3ff0000000000000, ""), ptr64(0x4000000000000000, ""),
+										}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{
+											{Value: 0x40400000, IsPtr: true}, ptr64(0xc0800000, ""),
+										}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{}, {}}}},
+									},
+									Processed: []string{"complex128(1+2i)", "complex64(3-4i)", "error(nil)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"named string and slice types",
+					`func main() {
+						f("abc", L{1, 2})
+					}
+					type S string
+					type L []int
+					func f(s S, l L) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 2}, {Value: 2}}}},
+									},
+									Processed: []string{"S(0x2fffffff, len=3)", "L(0x2fffffff len=2 cap=2)"},
+								},
+								"/root/main.go",
+								8),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"type of the standard library",
+					`import "time"
+					func main() {
+						f(time.Hour)
+					}
+					func f(d time.Duration) {
+						panic("ooh")
+					}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values:    []Arg{ptr64(3600000000000, "")},
+									Processed: []string{"Duration(3600000000000)"},
+								},
+								"/root/main.go",
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"argument offsets partially too large",
+					`func main() {
+						f(a{b{c{d{e{}}}}}, 13, []int{14, 15})
+					}
+					func f(v a, i int, s []int) {
+						panic("ooh")
+					}
+					type a struct{ b }
+					type b struct{ c }
+					type c struct{ d }
+					type d struct{ e }
+					type e struct{ i [27]int }`,
+					true,
+					goarchList{"386", "arm", "mipsle"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{{IsAggregate: true, Fields: Args{
+												Values: []Arg{{IsAggregate: true, Fields: Args{
+													Values: []Arg{{IsAggregate: true, Fields: Args{
+														Values: []Arg{{IsAggregate: true, Fields: Args{
+															Elided: true,
+														}}},
+													}}},
+												}}},
+											}}},
+										}},
+										{Value: 13},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: pointer, IsPtr: true},
+												{Value: 2},
+												{IsOffsetTooLarge: true},
+											},
+										}},
+									},
+									Processed: []string{"a{...}", "13", "[]int(0x2fffffff len=2 cap=_)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"argument offsets entirely too large",
+					`func main() {
+						f(a{b{c{d{e{}}}}}, 13, []int{14, 15})
+					}
+					func f(v a, i int, s []int) {
+						panic("ooh")
+					}
+					type a struct{ b }
+					type b struct{ c }
+					type c struct{ d }
+					type d struct{ e }
+					type e struct{ i [30]int }`,
+					true,
+					goarchList{"386", "arm", "mipsle"},
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.f",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{{IsAggregate: true, Fields: Args{
+												Values: []Arg{{IsAggregate: true, Fields: Args{
+													Values: []Arg{{IsAggregate: true, Fields: Args{
+														Values: []Arg{{IsAggregate: true, Fields: Args{
+															Elided: true,
+														}}},
+													}}},
+												}}},
+											}}},
+										}},
+										{IsOffsetTooLarge: true},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{IsOffsetTooLarge: true},
+												{IsOffsetTooLarge: true},
+												{IsOffsetTooLarge: true},
+											},
+										}},
+									},
+									Processed: []string{"a{...}", "_", "[]int(_ len=_ cap=_)"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				// The following subtests are adapted from TestTracebackArgs in
+				// src/runtime/traceback_test.go in the Go runtime.
+				{
+					"testTracebackArgs1",
+					`func main() {
+							testTracebackArgs1(1, 2, 3, 4, 5)
+						}
+						func testTracebackArgs1(a, b, c, d, e int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs1",
+								Args{
+									Values: []Arg{
+										{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+									},
+									Processed: []string{"1", "2", "3", "4", "5"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs2",
+					`func main() {
+							testTracebackArgs2(false, struct {
+								a, b, c int
+								x       [2]int
+							}{1, 2, 3, [2]int{4, 5}}, [0]int{}, [3]byte{6, 7, 8})
+						}
+						func testTracebackArgs2(a bool, b struct {
+							a, b, c int
+							x       [2]int
+						}, _ [0]int, d [3]byte) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs2",
+								Args{
+									Values: []Arg{
+										{Value: 0},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: 1},
+												{Value: 2},
+												{Value: 3},
+												{IsAggregate: true, Fields: Args{
+													Values: []Arg{
+														{Value: 4},
+														{Value: 5},
+													},
+												}},
+											},
+										}},
+										{IsAggregate: true},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: 6},
+												{Value: 7},
+												{Value: 8},
+											},
+										}},
+									},
+									Processed: []string{"false", "struct{...}{1, 2, 3, [2]int{4, 5}}", "[0]int{}", "[3]byte{6, 7, 8}"},
+								},
+								"/root/main.go",
+								12),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs3",
+					`func main() {
+							testTracebackArgs3([3]byte{1, 2, 3}, 4, 5, 6, [3]byte{7, 8, 9})
+						}
+						func testTracebackArgs3(x [3]byte, a, b, c int, y [3]byte) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs3",
+								Args{
+									Values: []Arg{
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: 1},
+												{Value: 2},
+												{Value: 3},
+											},
+										}},
+										{Value: 4},
+										{Value: 5},
+										{Value: 6},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: 7},
+												{Value: 8},
+												{Value: 9},
+											},
+										}},
+									},
+									Processed: []string{"[3]byte{1, 2, 3}", "4", "5", "6", "[3]byte{7, 8, 9}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs4",
+					`func main() {
+							testTracebackArgs4(true, [1][1][1][1][1][1][1][1][1][1]int{})
+						}
+						func testTracebackArgs4(a bool, x [1][1][1][1][1][1][1][1][1][1]int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs4",
+								Args{
+									Values: []Arg{
+										{Value: 1},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{{IsAggregate: true, Fields: Args{
+												Values: []Arg{{IsAggregate: true, Fields: Args{
+													Values: []Arg{{IsAggregate: true, Fields: Args{
+														Values: []Arg{{IsAggregate: true, Fields: Args{
+															Elided: true,
+														}}},
+													}}},
+												}}},
+											}}},
+										}},
+									},
+									Processed: []string{"true", "[1][1][1][1][1][1][1][1][1][1]int{...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs5",
+					`func main() {
+							z := [0]int{}
+							testTracebackArgs5(false, struct {
+								x int
+								y [0]int
+								z [2][0]int
+							}{1, z, [2][0]int{}}, z, z, z, z, z, z, z, z, z, z, z, z)
+						}
+						func testTracebackArgs5(a bool, x struct {
+							x int
+							y [0]int
+							z [2][0]int
+						}, _, _, _, _, _, _, _, _, _, _, _, _ [0]int) {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs5",
+								Args{
+									Values: []Arg{
+										{Value: 0},
+										{IsAggregate: true, Fields: Args{
+											Values: []Arg{
+												{Value: 1},
+												{IsAggregate: true},
+												{IsAggregate: true, Fields: Args{
+													Values: []Arg{
+														{IsAggregate: true}, {IsAggregate: true},
+													},
+												}},
+											},
+										}},
+										{IsAggregate: true}, {IsAggregate: true},
+										{IsAggregate: true}, {IsAggregate: true},
+										{IsAggregate: true},
+									},
+									Processed: []string{"false", "struct{...}{1, [0]int{}, [2][0]int{[0]int{}, [0]int{}}}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}"},
+									Elided:    true,
+								},
+								"/root/main.go",
+								15),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
+						},
+					},
+				},
+				{
+					"testTracebackArgs6a",
+					`func main() {
+							testTracebackArgs6a(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+						}
+						func testTracebackArgs6a(a, b, c, d, e, f, g, h, i, j int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs6a",
+								Args{
+									Values: []Arg{
+										{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+										{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+									},
+									Processed: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs6b",
+					`func main() {
+							testTracebackArgs6b(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+						}
+						func testTracebackArgs6b(a, b, c, d, e, f, g, h, i, j, k int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs6b",
+								Args{
+									Values: []Arg{
+										{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+										{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+									},
+									Processed: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"},
+									Elided:    true,
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs7a",
+					`func main() {
+							testTracebackArgs7a([10]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+						}
+						func testTracebackArgs7a(a [10]int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs7a",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+											{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+										},
+									}}},
+									Processed: []string{"[10]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs7b",
+					`func main() {
+							testTracebackArgs7b([11]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+						}
+						func testTracebackArgs7b(a [11]int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs7b",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+											{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+										},
+										Elided: true,
+									}}},
+									Processed: []string{"[11]int{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs7c",
+					`func main() {
+							testTracebackArgs7c([10]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 11)
+						}
+						func testTracebackArgs7c(a [10]int, b int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs7c",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+											{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+										},
+									}}},
+									Processed: []string{"[10]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}"},
+									Elided:    true,
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs7d",
+					`func main() {
+							testTracebackArgs7d([11]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, 12)
+						}
+						func testTracebackArgs7d(a [11]int, b int) int {
+							panic("ooh")
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs7d",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}, {Value: 5},
+											{Value: 6}, {Value: 7}, {Value: 8}, {Value: 9}, {Value: 10},
+										},
+										Elided: true,
+									}}},
+									Processed: []string{"[11]int{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
+									Elided:    true,
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs8a",
+					`func main() {
+							testTracebackArgs8a(testArgsType8a{1, 2, 3, 4, 5, 6, 7, 8, [2]int{9, 10}})
+						}
+						func testTracebackArgs8a(a testArgsType8a) int {
+							panic("ooh")
+						}
+						type testArgsType8a struct {
+							a, b, c, d, e, f, g, h int
+							i                      [2]int
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs8a",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4},
+											{Value: 5}, {Value: 6}, {Value: 7}, {Value: 8},
+											{IsAggregate: true, Fields: Args{
+												Values: []Arg{{Value: 9}, {Value: 10}},
+											}},
+										},
+									}}},
+									Processed: []string{"testArgsType8a{1, 2, 3, 4, 5, 6, 7, 8, [2]int{9, 10}}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs8b",
+					`func main() {
+							testTracebackArgs8b(testArgsType8b{1, 2, 3, 4, 5, 6, 7, 8, [3]int{9, 10, 11}})
+						}
+						func testTracebackArgs8b(a testArgsType8b) int {
+							panic("ooh")
+						}
+						type testArgsType8b struct {
+							a, b, c, d, e, f, g, h int
+							i                      [3]int
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs8b",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4},
+											{Value: 5}, {Value: 6}, {Value: 7}, {Value: 8},
+											{IsAggregate: true, Fields: Args{
+												Values: []Arg{{Value: 9}, {Value: 10}},
+												Elided: true,
+											}},
+										},
+									}}},
+									Processed: []string{"testArgsType8b{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs8c",
+					`func main() {
+							testTracebackArgs8c(testArgsType8c{1, 2, 3, 4, 5, 6, 7, 8, [2]int{9, 10}, 11})
+						}
+						func testTracebackArgs8c(a testArgsType8c) int {
+							panic("ooh")
+						}
+						type testArgsType8c struct {
+							a, b, c, d, e, f, g, h int
+							i                      [2]int
+							j                      int
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs8c",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4},
+											{Value: 5}, {Value: 6}, {Value: 7}, {Value: 8},
+											{IsAggregate: true, Fields: Args{
+												Values: []Arg{{Value: 9}, {Value: 10}},
+											}},
+										},
+										Elided: true,
+									}}},
+									Processed: []string{"testArgsType8c{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+				{
+					"testTracebackArgs8d",
+					`func main() {
+							testTracebackArgs8d(testArgsType8d{1, 2, 3, 4, 5, 6, 7, 8, [3]int{9, 10, 11}, 12})
+						}
+						func testTracebackArgs8d(a testArgsType8d) int {
+							panic("ooh")
+						}
+						type testArgsType8d struct {
+							a, b, c, d, e, f, g, h int
+							i                      [3]int
+							j                      int
+						}`,
+					true,
+					allPlatforms,
+					Stack{
+						Calls: []Call{
+							newCallSrc(
+								"main.testTracebackArgs8d",
+								Args{
+									Values: []Arg{{IsAggregate: true, Fields: Args{
+										Values: []Arg{
+											{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4},
+											{Value: 5}, {Value: 6}, {Value: 7}, {Value: 8},
+											{IsAggregate: true, Fields: Args{
+												Values: []Arg{{Value: 9}, {Value: 10}},
+												Elided: true,
+											}},
+										},
+										Elided: true,
+									}}},
+									Processed: []string{"testArgsType8d{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, ...}"},
+								},
+								"/root/main.go",
+								6),
+							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+						},
+					},
+				},
+			}
+
+			for i, line := range data {
+				t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
+					t.Parallel()
+					for _, arch := range line.archBlock {
+						if runtime.GOARCH == arch {
+							t.Skipf("skipping test on platform %s", arch)
+						}
+					}
+					// Marshal the code a bit to make it nicer. Inject 'package main'.
+					lines := append([]string{"package main"}, strings.Split(line.input, "\n")...)
+					for j := 2; j < len(lines); j++ {
+						// Strip the 5 first tab characters. It's very adhoc but good enough here
+						// and makes test failure much more readable.
+						if lines[j][:5] != "\t\t\t\t\t" {
+							t.Fatal("expected line to start with 5 tab characters")
+						}
+						lines[j] = lines[j][5:]
+					}
+					input := strings.Join(lines, "\n")
+
+					// Create one temporary directory by subtest.
+					root := t.TempDir()
+					main := filepath.Join(root, "main.go")
+					if err := os.WriteFile(main, []byte(input), 0o600); err != nil {
+						t.Fatalf("failed to write %q: %v", main, err)
+					}
+
+					if runtime.GOOS == "windows" {
+						root = strings.ReplaceAll(root, pathSeparator, "/")
+					}
+					const prefix = "/root"
+					for j, c := range line.want.Calls {
+						if strings.HasPrefix(c.RemoteSrcPath, prefix) {
+							line.want.Calls[j].RemoteSrcPath = root + c.RemoteSrcPath[len(prefix):]
+						}
+						if strings.HasPrefix(c.LocalSrcPath, prefix) {
+							line.want.Calls[j].LocalSrcPath = root + c.LocalSrcPath[len(prefix):]
+						}
+						if strings.HasPrefix(c.DirSrc, "root") {
+							line.want.Calls[j].DirSrc = path.Base(root) + c.DirSrc[4:]
+						}
+					}
+
+					// Run the command up to twice.
+
+					// Only disable inlining if necessary.
+					disableInline := line.mayBeInlined
+					content := getCrash(t, main, disableInline)
+					t.Log("First")
+					// Warning: this function modifies want.
+					testAugmentCommon(t, content, false, line.want)
+
+					// If inlining was disabled, try a second time but zap things out.
+					if disableInline {
+						for j := range line.want.Calls {
+							line.want.Calls[j].Args.Processed = nil
+						}
+						content := getCrash(t, main, false)
+						t.Log("Second")
+						testAugmentCommon(t, content, line.mayBeInlined, line.want)
+					}
+				})
+			}
+			// A type declared in another file of the package and in another package
+			// of the module.
+			t.Run("packages", func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				createTree(t, root, map[string]string{
+					"go.mod": "module main\n\ngo 1.24\n",
+					"main.go": `package main
+
+import (
+	"main/other"
+	o "main/other"
+	y "main/go-other"
+)
+
+func f(t T, d other.D, s other.S, r o.D, e y.E) {
+	panic("ooh")
+}
+
+func main() {
+	f(T{1, 2}, 3, other.S{N: 4, Inner: other.Inner{V: 5}}, 6, 7)
+}
+`,
+					"types.go":       "package main\n\ntype T struct {\n\tA int\n\tB U\n}\n\ntype U int8\n",
+					"other/other.go": "package other\n\ntype D int\n\ntype S struct {\n\tN int\n\tInner\n}\n",
+					"other/types.go": "package other\n\ntype Inner struct{ V uint }\n",
+					// The package name differs from the last element of the import path.
+					"go-other/e.go": "package other\n\ntype E int\n",
+				})
+				content := getCrash(t, root+string(filepath.Separator)+".", true)
+				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
+				if err != nil || s == nil {
+					t.Fatalf("parse panic: %v\n%s", err, content)
+				}
+				if !s.guessPaths() {
+					t.Fatal("could not resolve sources")
+				}
+				if err := s.augment(); err != nil {
+					t.Fatalf("analyze sources: %v", err)
+				}
+				want := []string{"T{1, U(2)}", "D(3)", "S{4, Inner{5}}", "D(6)", "E(7)"}
+				if diff := cmp.Diff(want, s.Goroutines[0].Stack.Calls[0].Args.Processed); diff != "" {
+					t.Fatalf("decoded arguments (-want +got):\n%s\n%s", diff, content)
+				}
+			})
+			t.Run("linkname", func(t *testing.T) {
+				t.Parallel()
+				main := filepath.Join(t.TempDir(), "main.go")
+				// The runtime declares time.Sleep as timeSleep under a linkname directive.
+				const src = `package main
+
+import "time"
+
+func main() {
+	go time.Sleep(time.Hour)
+	time.Sleep(100 * time.Millisecond)
+	panic("ooh")
+}
+`
+				if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				content := getCrash(t, main, true)
+				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
+				if err != nil || s == nil {
+					t.Fatalf("parse panic: %v\n%s", err, content)
+				}
+				if !s.guessPaths() {
+					t.Fatal("could not resolve sources")
+				}
+				if err := s.augment(); err != nil {
+					t.Fatalf("analyze sources: %v", err)
+				}
+				for _, g := range s.Goroutines {
+					if c := g.Stack.Calls[0]; c.Func.Complete == "time.Sleep" {
+						if diff := cmp.Diff([]string{"3600000000000"}, c.Args.Processed); diff != "" {
+							t.Fatalf("time.Sleep arguments (-want +got):\n%s\n%s", diff, content)
+						}
+						return
+					}
+				}
+				t.Fatalf("no goroutine in time.Sleep:\n%s", content)
+			})
+			t.Run("genericMethod", func(t *testing.T) {
+				t.Parallel()
+				main := filepath.Join(t.TempDir(), "main.go")
+				const src = `package main
+
+type sample struct{}
+
+func (s *sample) Fail[T any]() {
+	panic("ooh")
+}
+
+func main() {
+	new(sample).Fail[int]()
+}
+`
+				if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				content := getCrash(t, main, true)
+				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
+				if err != nil || s == nil {
+					t.Fatalf("parse generic method panic: %v\n%s", err, content)
+				}
+				if !s.guessPaths() {
+					t.Fatal("could not resolve generic method source")
+				}
+				if err := s.augment(); err != nil {
+					t.Fatalf("analyze generic method source: %v", err)
+				}
+				call := s.Goroutines[0].Stack.Calls[0]
+				if !strings.HasPrefix(call.Func.Name, "(*sample).Fail[") {
+					t.Fatalf("generic method frame lost: %q", call.Func.Name)
+				}
+				if call.LocalSrcPath != filepath.ToSlash(main) || len(call.Args.Processed) != 1 || !strings.HasPrefix(call.Args.Processed[0], "dict=0x") {
+					t.Fatalf("generic method source was not analyzed: %+v", call)
+				}
+			})
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+
+			tree := map[string]string{
+				"bad.go":       "bad content",
+				"foo.asm":      "; good but ignored",
+				"good.go":      "package main",
+				"no_access.go": "package main",
+			}
+			createTree(t, root, tree)
+
+			type dataLine struct {
+				name  string
+				src   string
+				line  int
+				args  Args
+				errRe string
+			}
+			// Note: these tests assumes an OS running in English-US locale. That should
+			// eventually be fixed, maybe by using regexes?
+			msgRe := ".+"
+			if runtime.GOOS != "windows" {
+				msgRe = "no such file or directory"
+			}
+			data := []dataLine{
+				{
+					name:  "assembly is skipped",
+					src:   "foo.asm",
+					args:  Args{Values: []Arg{{}}},
+					errRe: regexp.QuoteMeta(fmt.Sprintf("cannot load non-go file %q", filepath.Join(root, "foo.asm"))),
+				},
+				{
+					name: "assembly is skipped (no arg)",
+					src:  "foo.asm",
+				},
+				{
+					name:  "invalid line number",
+					src:   "good.go",
+					line:  2,
+					args:  Args{Values: []Arg{{}}},
+					errRe: "line 2 is over line count of 1",
+				},
+				{
+					name: "invalid line number (no arg)",
+					src:  "good.go",
+					line: 2,
+				},
+				{
+					name:  "missing file",
+					src:   "missing.go",
+					args:  Args{Values: []Arg{{}}},
+					errRe: regexp.QuoteMeta(fmt.Sprintf("open %s: ", filepath.Join(root, "missing.go"))) + msgRe,
+				},
+				{
+					name: "missing file (no arg)",
+					src:  "missing.go",
+				},
+				{
+					name: "invalid go code (no arg)",
+					src:  "bad.go",
+				},
+				{
+					name: "no I/O access (no arg)",
+					src:  "no_access.go",
+				},
+			}
+			data = append(data, dataLine{
+				name:  "invalid go code",
+				src:   "bad.go",
+				args:  Args{Values: []Arg{{}}},
+				errRe: regexp.QuoteMeta(fmt.Sprintf("failed to parse %s:1:1: expected 'package', found bad", filepath.Join(root, "bad.go"))),
+			})
+			if runtime.GOOS != "windows" {
+				// Chmod has no effect on Windows.
+				compareErr(t, nil, os.Chmod(filepath.Join(root, "no_access.go"), 0))
+				data = append(data, dataLine{
+					name:  "no I/O access",
+					src:   "no_access.go",
+					args:  Args{Values: []Arg{{}}},
+					errRe: regexp.QuoteMeta(fmt.Sprintf("open %s: permission denied", filepath.Join(root, "no_access.go"))),
+				})
+			}
+
+			for i, line := range data {
+				t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
+					t.Parallel()
+					l := line.line
+					if l == 0 {
+						l = 1
+					}
+					s := Snapshot{
+						Goroutines: []*Goroutine{
+							{Stack: Stack{Calls: []Call{
+								{LocalSrcPath: filepath.Join(root, line.src), Args: line.args, Line: l},
+							}}},
+						}}
+					if err := s.augment(); (line.errRe == "") != (err == nil) {
+						t.Fatalf("want: %q; got:  %q", line.errRe, err)
+					} else if err != nil {
+						if m, err2 := regexp.MatchString(line.errRe, err.Error()); err2 != nil {
+							t.Fatal(err2)
+						} else if !m {
+							t.Fatalf("want: %q; got: %q", line.errRe, err)
+						}
+					}
+				})
 			}
 		})
+	})
+	t.Run("importDirs", func(t *testing.T) {
+		t.Parallel()
+		calls := []Call{
+			{ImportPath: "main", LocalSrcPath: "/src/m/main.go"},
+			{ImportPath: "example.com/m@v1.2.0/sub", LocalSrcPath: "/gopath/pkg/mod/example.com/m@v1.2.0/sub/a.go"},
+			{ImportPath: "example.com/n@v1.0.0", LocalSrcPath: "/gopath/pkg/mod/example.com/n@v1.0.0/a.go"},
+			{ImportPath: "example.com/n@v1.1.0", LocalSrcPath: "/gopath/pkg/mod/example.com/n@v1.1.0/a.go"},
+			{ImportPath: "net/http", LocalSrcPath: "/goroot/src/net/http/server.go"},
+			{ImportPath: "net/http", LocalSrcPath: "/goroot/src/net/http/transport.go"},
+			{ImportPath: "unknown"},
+		}
+		// A package that only an ancestor executes.
+		ancestors := []Ancestor{{Stack: Stack{Calls: []Call{{ImportPath: "example.com/o@v1.0.0", LocalSrcPath: "/gopath/pkg/mod/example.com/o@v1.0.0/a.go"}}}}}
+		s := Snapshot{Goroutines: []*Goroutine{{Stack: Stack{Calls: calls}, Ancestors: ancestors}}}
+		want := map[string]string{
+			"example.com/m/sub": "/gopath/pkg/mod/example.com/m@v1.2.0/sub",
+			"example.com/o":     "/gopath/pkg/mod/example.com/o@v1.0.0",
+			// Two versions of a module.
+			"example.com/n": "",
+			"net/http":      "/goroot/src/net/http",
+		}
+		if diff := cmp.Diff(want, s.importDirs()); diff != "" {
+			t.Fatalf("importDirs (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("ToHTML", func(t *testing.T) {
+		t.Parallel()
+		t.Run("race", func(t *testing.T) {
+			t.Parallel()
+			data, err := internaltest.PanicRaceOutput()
+			if err != nil {
+				t.Skip(err)
+			}
+			s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Goroutines == nil {
+				t.Fatal("missing context")
+			}
+			if s.Goroutines[0].RaceAddr == 0 {
+				t.Fatal("expected a race")
+			}
+			if !s.IsRace() {
+				t.Fatal("expected a race")
+			}
+			if err := s.ToHTML(io.Discard, ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Run("creators", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getHeadersSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []string{"</span> in goroutine 3</span>", "</span> in goroutine 1</span>"} {
+				if !strings.Contains(buf.String(), w) {
+					t.Errorf("HTML misses %q", w)
+				}
+			}
+		})
+		t.Run("ancestors", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getAncestorsSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{
+				"Originating from goroutine 8" + ancestorsCreatedBy,
+				"Originating from goroutine 1",
+				"Originating from goroutine 7" + ancestorsCreatedBy,
+				"Originating from goroutine 1",
+			}
+			got := ancestorSummaries(buf.String())
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Fatalf("summary mismatch (-want +got):\n%s", diff)
+			}
+			// The stack of an ancestor follows its summary; the runtime prints no
+			// argument.
+			wantStack := "</summary><table class=\"stack\"><tr>\n" +
+				"<td>0</td>\n<td>\n<a href=\"https://godoc.org/main\">main</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go\">main.go:204</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncMain Exported\"><a href=\"https://godoc.org/main\">panicGoroutineCreators</a></span>(<span class=\"args\"><span>…</span></span>)\n</td>\n" +
+				"</tr></table></details>"
+			_, last, _ := strings.Cut(buf.String(), "<summary>Originating from goroutine 1")
+			last, _, _ = strings.Cut(last, "</details>")
+			compareString(t, wantStack, last+"</details>")
+		})
+		t.Run("cgo", func(t *testing.T) {
+			t.Parallel()
+			data := []string{
+				"goroutine 1 gp=0x1ada84e781e0 m=0 mp=0x5597a0 [syscall]:",
+				"non-Go function",
+				"\tpc=0x70b641b01d6f",
+				"crashC2",
+				"\t/src/cgprobe/c.c:89 pc=0x485c3e",
+				"runtime.cgocall(0x48584b, 0x1ada84f1be88)",
+				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x1ada84f1be60 sp=0x1ada84f1be28 pc=0x4777ab",
+				"",
+			}
+			s, _, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			buf := bytes.Buffer{}
+			if err := s.ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := "<table class=\"stack\"><tr>\n" +
+				"<td>0</td>\n<td>\n<a href=\"\"></a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: <br>Func: \n<br>Location: LocationUnknown\n</span>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\">non-Go function</span> pc=0x70b641b01d6f\n</td>\n" +
+				"</tr><tr>\n" +
+				"<td>1</td>\n<td>\n<a href=\"\"></a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /src/cgprobe/c.c<br>Func: crashC2\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////src/cgprobe/c.c\">c.c:89</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\">crashC2</span> pc=0x485c3e\n</td>\n" +
+				"</tr><tr>\n" +
+				"<td>2</td>\n<td>\n<a href=\"https://godoc.org/runtime\">runtime</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /goroot/src/runtime/cgocall.go<br>Func: runtime.cgocall\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////goroot/src/runtime/cgocall.go\">cgocall.go:167</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\"><a href=\"https://godoc.org/runtime\">cgocall</a></span>(<span class=\"args\"><span>0x48584b, 0x1ada84f1be88</span></span>)\n</td>\n" +
+				"</tr></table>"
+			_, got, _ := strings.Cut(buf.String(), "<table class=\"stack\">")
+			got, _, _ = strings.Cut(got, "</table>")
+			compareString(t, want, "<table class=\"stack\">"+got+"</table>")
+		})
+		t.Run("labels", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getHeadersSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []string{
+				`<span class="labels">{a: &#34;&lt;x y&gt;&#34;, b: 1}</span>`,
+				`<span class="labels">{a: &#34;&lt;x y&gt;&#34;}</span>`,
+			} {
+				if !strings.Contains(buf.String(), w) {
+					t.Errorf("HTML misses %q", w)
+				}
+			}
+		})
+	})
+}
+
+func TestSplitPath(t *testing.T) {
+	t.Parallel()
+	if p := splitPath(""); p != nil {
+		t.Fatalf("expected nil, got: %v", p)
 	}
 }
 
-// TestPanicweb implements the parsing of panicweb output.
-//
-// panicweb is a separate binary from the rest of panic because importing the
-// "net" package causes a background thread to be started, which breaks "panic
-// asleep".
-func TestPanicweb(t *testing.T) {
-	t.Parallel()
-	if runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le" {
-		t.Skip("https://github.com/maruel/panicparse/issues/66")
+func TestGetGOPATHs(t *testing.T) {
+	// This test cannot run in parallel.
+	t.Setenv("GOPATH", "")
+	if p := getGOPATHs(); len(p) != 1 {
+		// It's the home directory + /go.
+		t.Fatalf("expected only one path: %v", p)
 	}
-	prefix := bytes.Buffer{}
-	s, suffix, err := ScanSnapshot(bytes.NewReader(internaltest.PanicwebOutput()), &prefix, defaultOpts())
-	if !errors.Is(err, io.EOF) {
-		t.Fatal(err)
-	}
-	if s == nil {
-		t.Fatal("snapshot is nil")
-	}
-	compareString(t, "panic: Here's a snapshot of a normal web server.\n\n", prefix.String())
-	compareString(t, "", string(suffix))
-	if s.RemoteGOROOT != "" {
-		t.Fatalf("unexpected RemoteGOROOT: %q", s.RemoteGOROOT)
-	}
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-	if s.RemoteGOROOT != strings.ReplaceAll(build.Default.GOROOT, "\\", "/") {
-		t.Fatalf("RemoteGOROOT mismatch; want:%q got:%q", build.Default.GOROOT, s.RemoteGOROOT)
-	}
-	if got := len(s.Goroutines); got < 30 {
-		t.Fatalf("unexpected Goroutines; want at least 30, got %d", got)
-	}
-	// The goal here is not to find the exact match since it'll change across
-	// OSes and Go versions, but to find some of the expected signatures.
-	pwebDir := pathJoin(getPanicParseDir(t), "cmd", "panicweb")
-	// Reduce the goroutines and categorize the signatures.
-	buckets := s.Aggregate(AnyPointer).Buckets
-	types := make([]panicwebSignatureType, 0, len(buckets))
-	for _, b := range buckets {
-		types = append(types, identifyPanicwebSignature(t, b, pwebDir))
-	}
-	// Count the expected types.
-	if v := pstCount(types, pstUnknown); v != 0 {
-		t.Fatalf("found %d unknown signatures", v)
-	}
-	if v := pstCount(types, pstMain); v != 1 {
-		t.Fatalf("found %d pstMain signatures", v)
-	}
-	if v := pstCount(types, pstURL1handler); v != 1 && v != 2 {
-		t.Fatalf("found %d URL1Handler signatures", v)
-	}
-	if v := pstCount(types, pstURL2handler); v != 1 && v != 2 {
-		t.Fatalf("found %d URL2Handler signatures", v)
-	}
-	if v := pstCount(types, pstClient); v == 0 {
-		t.Fatalf("found %d client signatures", v)
-	}
-	if v := pstCount(types, pstServe); v != 1 {
-		t.Fatalf("found %d serve signatures", v)
-	}
-	if v := pstCount(types, pstColorable); v != 1 {
-		t.Fatalf("found %d colorable signatures", v)
-	}
-	if v := pstCount(types, pstStdlib); v < 3 {
-		t.Fatalf("found %d stdlib signatures", v)
+
+	root := t.TempDir()
+	t.Setenv("GOPATH", filepath.Join(root, "a")+string(filepath.ListSeparator)+filepath.Join(root, "b")+string(filepath.Separator))
+	if p := getGOPATHs(); len(p) != 2 {
+		t.Fatalf("expected two paths: %v", p)
 	}
 }
 
-func TestIsGomodule(t *testing.T) {
+func TestGomodCache(t *testing.T) {
 	t.Parallel()
-	pwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Our internal functions work with '/' as path separator.
-	parts := splitPath(strings.ReplaceAll(pwd, "\\", "/"))
-	gmc := gomodCache{}
-	root, importPath := gmc.isGoModule(parts)
-	if want := strings.Join(parts[:len(parts)-1], "/"); want != root {
-		t.Errorf("want: %q, got: %q", want, root)
-	}
-	if want := "github.com/maruel/panicparse/v2"; want != importPath {
-		t.Errorf("want: %q, got: %q", want, importPath)
-	}
-	got := reModule.FindStringSubmatch("foo\r\nmodule bar\r\nbaz")
-	if diff := cmp.Diff([]string{"module bar\r", "bar"}, got); diff != "" {
-		t.Fatalf("-want, +got:\n%s", diff)
-	}
+	t.Run("isGoModule", func(t *testing.T) {
+		t.Parallel()
+		pwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Our internal functions work with '/' as path separator.
+		parts := splitPath(strings.ReplaceAll(pwd, "\\", "/"))
+		gmc := gomodCache{}
+		root, importPath := gmc.isGoModule(parts)
+		if want := strings.Join(parts[:len(parts)-1], "/"); want != root {
+			t.Errorf("want: %q, got: %q", want, root)
+		}
+		if want := "github.com/maruel/panicparse/v2"; want != importPath {
+			t.Errorf("want: %q, got: %q", want, importPath)
+		}
+		got := reModule.FindStringSubmatch("foo\r\nmodule bar\r\nbaz")
+		if diff := cmp.Diff([]string{"module bar\r", "bar"}, got); diff != "" {
+			t.Fatalf("-want, +got:\n%s", diff)
+		}
+	})
 }
 
 func TestAtou(t *testing.T) {
@@ -3160,6 +6218,29 @@ func BenchmarkScanSnapshot(b *testing.B) {
 	})
 }
 
+func BenchmarkSnapshot(b *testing.B) {
+	b.Run("Aggregate", func(b *testing.B) {
+		b.ReportAllocs()
+		s, suffix, err := ScanSnapshot(bytes.NewReader(internaltest.StaticPanicwebOutput()), io.Discard, defaultOpts())
+		if !errors.Is(err, io.EOF) {
+			b.Fatal(err)
+		}
+		if s == nil {
+			b.Fatal("missing context")
+		}
+		if len(suffix) != 0 {
+			b.Fatalf("unexpected suffix: %q", string(suffix))
+		}
+		b.ResetTimer()
+		for range b.N {
+			buckets := s.Aggregate(AnyPointer).Buckets
+			if len(buckets) < 5 {
+				b.Fatal("expected more buckets")
+			}
+		}
+	})
+}
+
 //
 
 type panicwebSignatureType int
@@ -3176,214 +6257,6 @@ const (
 )
 
 //
-
-// TestScanSnapshotToolchainRoots keeps standard-library files separate from cached modules.
-func TestScanSnapshotToolchainRoots(t *testing.T) {
-	t.Parallel()
-	packages := []struct{ pkg, file, fn string }{
-		{"runtime", "proc.go", "gopark"},
-		{"net/http", "server.go", "(*Server).Serve"},
-	}
-	roots := []string{
-		"/remote/go",
-		"/remote/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.linux-amd64",
-		"C:/Go",
-		"C:/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.windows-amd64",
-	}
-	for _, line := range packages {
-		for _, remoteRoot := range roots {
-			for _, prefix := range []string{"", "src/", "src/vendor/", "vendor/"} {
-				for _, stdlib := range []bool{false, true} {
-					for _, withModule := range []bool{false, true} {
-						if !withModule && (!stdlib || prefix != "") {
-							continue
-						}
-						t.Run(fmt.Sprintf("%s/%s/%s/stdlib=%t/module=%t", line.pkg, remoteRoot, prefix, stdlib, withModule), func(t *testing.T) {
-							t.Parallel()
-							root := filepath.ToSlash(t.TempDir())
-							gopath := pathJoin(root, "gopath")
-							goroot := pathJoin(root, "go")
-							module := pathJoin(gopath, "pkg/mod/example.com/library@v1.0.0")
-							modulePkg := prefix + line.pkg
-							createTree(t, root, map[string]string{
-								"go/src/" + line.pkg + "/" + line.file:                                     "package p",
-								"gopath/pkg/mod/example.com/library@v1.0.0/" + modulePkg + "/" + line.file: "package p",
-							})
-							remoteModule := "/remote/gopath/pkg/mod/example.com/library@v1.0.0"
-							if strings.HasPrefix(remoteRoot, "C:") {
-								remoteModule = "C:/gopath/pkg/mod/example.com/library@v1.0.0"
-							}
-							input := "goroutine 1 [running]:\n"
-							if withModule {
-								input += "example.com/library/" + modulePkg + ".Wait(0x1)\n" +
-									"\t" + remoteModule + "/" + modulePkg + "/" + line.file + ":1\n"
-							}
-							if stdlib {
-								input += line.pkg + "." + line.fn + "(0x1)\n\t" + remoteRoot + "/src/" + line.pkg + "/" + line.file + ":1\n"
-							}
-							input += "\n"
-							opts := DefaultOpts()
-							opts.LocalGOROOT = goroot
-							opts.LocalGOPATHs = []string{gopath}
-							opts.AnalyzeSources = false
-							s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
-							if !errors.Is(err, io.EOF) {
-								t.Fatal(err)
-							}
-							wantRoot := ""
-							if stdlib {
-								wantRoot = remoteRoot
-							}
-							if s.RemoteGOROOT != wantRoot {
-								t.Fatalf("standard-library root = %q, want %q", s.RemoteGOROOT, wantRoot)
-							}
-							calls := s.Goroutines[0].Stack.Calls
-							if withModule && (calls[0].Location != GoPkg || calls[0].LocalSrcPath != pathJoin(module, modulePkg, line.file)) {
-								t.Fatalf("module was misclassified: %+v", calls[0])
-							}
-							stdIndex := 0
-							if withModule {
-								stdIndex = 1
-							}
-							if stdlib && (calls[stdIndex].Location != Stdlib || calls[stdIndex].LocalSrcPath != pathJoin(goroot, "src", line.pkg, line.file)) {
-								t.Fatalf("standard library was misclassified: %+v", calls[stdIndex])
-							}
-						})
-					}
-				}
-			}
-		}
-	}
-	t.Run("cgo", func(t *testing.T) {
-		// The roots come from Go frames only and classify frames of code outside
-		// Go by their source path; source analysis does not load their files.
-		t.Parallel()
-		root := filepath.ToSlash(t.TempDir())
-		createTree(t, root, map[string]string{
-			"go/src/runtime/asm_amd64.s": "",
-			"go/src/runtime/cgocall.go":  "package runtime\n",
-			"cgprobe/go.mod":             "module example.com/cgprobe\n",
-			"cgprobe/main.go":            "package main\n",
-			"cgprobe/c.c":                "int crashC2(int x) { return x; }\n",
-			// An existing file outside any module.
-			"lib/sleep.c": "void sleep(void) {}\n",
-		})
-		input := strings.Join([]string{
-			"goroutine 1 gp=0x1ada84e781e0 m=0 mp=0x5597a0 [syscall]:",
-			"sleep",
-			"\t" + root + "/lib/sleep.c:1 pc=0x703ac5358867",
-			"non-Go function at pc=0x70b641b01d6f",
-			"crashC2",
-			"\t" + root + "/cgprobe/c.c:89 pc=0x485c3e",
-			"runtime.asmcgocall",
-			"\t" + root + "/go/src/runtime/asm_amd64.s:970 pc=0x47e043",
-			"runtime.cgocall(0x48584b, 0x1ada84f1be88)",
-			"\t" + root + "/go/src/runtime/cgocall.go:167 +0x4b fp=0x1ada84f1be60 sp=0x1ada84f1be28 pc=0x4777ab",
-			"main.main()",
-			"\t" + root + "/cgprobe/main.go:38 +0xe7 fp=0x1ada84f1beb8 sp=0x1ada84f1be88 pc=0x4855c7",
-			"",
-		}, "\n")
-		opts := DefaultOpts()
-		opts.LocalGOROOT = pathJoin(root, "go")
-		opts.LocalGOPATHs = nil
-		opts.AnalyzeSources = false
-		s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
-		if !errors.Is(err, io.EOF) {
-			t.Fatal(err)
-		}
-		if diff := cmp.Diff(map[string]string{pathJoin(root, "cgprobe"): "example.com/cgprobe"}, s.LocalGomods); diff != "" {
-			t.Errorf("LocalGomods (-want +got):\n%s", diff)
-		}
-		type frame struct {
-			Name         string
-			Location     Location
-			LocalSrcPath string
-			ImportPath   string
-		}
-		got := make([]frame, 0, 4)
-		for _, c := range s.Goroutines[0].Stack.Calls[:4] {
-			got = append(got, frame{c.Func.Name, c.Location, c.LocalSrcPath, c.ImportPath})
-		}
-		want := []frame{
-			{"sleep", LocationUnknown, "", ""},
-			{"", LocationUnknown, "", ""},
-			{"crashC2", GoMod, pathJoin(root, "cgprobe", "c.c"), "example.com/cgprobe"},
-			{"runtime.asmcgocall", Stdlib, pathJoin(root, "go", "src", "runtime", "asm_amd64.s"), "runtime"},
-		}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("C frames (-want +got):\n%s", diff)
-		}
-		c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
-		_ = c.augmentGoroutine(s.Goroutines[0])
-		for f := range c.parsed {
-			if !strings.HasSuffix(f, ".go") {
-				t.Errorf("source analysis loaded %q", f)
-			}
-		}
-	})
-	t.Run("ancestors", func(t *testing.T) {
-		// Ancestor frames find and take roots like other Go frames; they have no
-		// argument, so source analysis does not load their files.
-		t.Parallel()
-		root := filepath.ToSlash(t.TempDir())
-		createTree(t, root, map[string]string{
-			"go/src/runtime/mfinal.go": "package runtime\n",
-			"probe/go.mod":             "module example.com/probe\n",
-			"probe/main.go":            "package main\n\nfunc setup(x *int) {}\n",
-			"lib/go.mod":               "module example.com/lib\n",
-			"lib/lib.go":               "package lib\n\nfunc Setup(x *int) {}\n",
-		})
-		input := strings.Join([]string{
-			"goroutine 18 [select (no cases)]:",
-			"main.setup(0xc000012345)",
-			"\t" + root + "/probe/main.go:3 +0xf",
-			"runtime.runFinalizers()",
-			"\t" + root + "/go/src/runtime/mfinal.go:272 +0x3f7",
-			"[originating from goroutine 1]:",
-			"runtime.SetFinalizer(...)",
-			"\t" + root + "/go/src/runtime/mfinal.go:537 +0x399",
-			"example.com/lib.Setup(...)",
-			"\t" + root + "/lib/lib.go:3 +0x45",
-			"main.main(...)",
-			"\t" + root + "/probe/main.go:17 +0x13",
-			"",
-		}, "\n")
-		opts := DefaultOpts()
-		opts.LocalGOROOT = pathJoin(root, "go")
-		opts.LocalGOPATHs = nil
-		s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
-		if !errors.Is(err, io.EOF) {
-			t.Fatal(err)
-		}
-		wantGomods := map[string]string{pathJoin(root, "lib"): "example.com/lib", pathJoin(root, "probe"): "example.com/probe"}
-		if diff := cmp.Diff(wantGomods, s.LocalGomods); diff != "" {
-			t.Errorf("LocalGomods (-want +got):\n%s", diff)
-		}
-		type frame struct {
-			Name     string
-			Location Location
-			Args     Args
-		}
-		calls := s.Goroutines[0].Ancestors[0].Stack.Calls
-		got := make([]frame, 0, len(calls))
-		for _, c := range calls {
-			got = append(got, frame{c.Func.Name, c.Location, c.Args})
-		}
-		want := []frame{
-			{"SetFinalizer", Stdlib, Args{Elided: true}},
-			{"Setup", GoMod, Args{Elided: true}},
-			{"main", GoMod, Args{Elided: true}},
-		}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("ancestor frames (-want +got):\n%s", diff)
-		}
-		c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
-		_ = c.augmentGoroutine(s.Goroutines[0])
-		if diff := cmp.Diff([]string{pathJoin(root, "probe", "main.go")}, slices.Collect(maps.Keys(c.parsed))); diff != "" {
-			t.Errorf("parsed files (-want +got):\n%s", diff)
-		}
-	})
-}
 
 func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	if s.RemoteGOROOT != "" {
@@ -3404,16 +6277,16 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 							Elided: true,
 						},
 						pathJoin(ppDir, "main.go"),
-						58),
-					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 134),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 340),
+						111),
+					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 804),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
 				},
 			},
 			ID:    1,
 			First: true,
 		},
 	}
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutines(t, want, s.Goroutines)
 }
 
 func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, ppDir string) {
@@ -3588,16 +6461,16 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 						"github.com/maruel/panicparse/v2/cmd/panic/internal/incorrect.Panic",
 						Args{},
 						pathJoin(ppDir, "internal", "incorrect", "correct.go"),
-						7),
-					newCallLocal("main.init.func20", Args{}, pathJoin(ppDir, "main.go"), 314),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 340),
+						11),
+					newCallLocal("main.init.func12", Args{}, pathJoin(ppDir, "main.go"), 939),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
 				},
 			},
 			ID:    1,
 			First: true,
 		},
 	}
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutines(t, want, s.Goroutines)
 }
 
 func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
@@ -3616,7 +6489,7 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						151,
+						180,
 					),
 					newCallLocal(
 						"main.main",
@@ -3632,12 +6505,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicDoRaceRead",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						150),
+						164),
 					newCallLocal(
 						"main.panicRace.func2",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						135),
+						181),
 				},
 			},
 			RaceAddr: pointer,
@@ -3650,7 +6523,7 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						151,
+						177,
 					),
 					newCallLocal(
 						"main.main",
@@ -3666,12 +6539,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicDoRaceWrite",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						145),
+						159),
 					newCallLocal(
 						"main.panicRace.func1",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						132),
+						178),
 				},
 			},
 			RaceWrite: true,
@@ -3695,7 +6568,7 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	want[1].ID = 2
 	want[0].First = true
 	want[1].First = false
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutines(t, want, s.Goroutines)
 }
 
 func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
@@ -3713,19 +6586,19 @@ func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 					newCallLocal(
 						"main.panicstr",
 						Args{Values: []Arg{{IsAggregate: true, Fields: Args{
-							Values: []Arg{{Value: 0x123456, IsPtr: true}, {Value: 4}},
+							Values: []Arg{{IsPtr: true}, {Value: 4}},
 						}}}},
 						pathJoin(ppDir, "main.go"),
-						50),
-					newCallLocal("main.init.func19", Args{}, pathJoin(ppDir, "main.go"), 307),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 340),
+						103),
+					newCallLocal("main.init.func20", Args{}, pathJoin(ppDir, "main.go"), 1021),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
 				},
 			},
 			ID:    1,
 			First: true,
 		},
 	}
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutinesAnyPtr(t, want, s.Goroutines)
 }
 
 func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
@@ -3739,7 +6612,7 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	// on the stack and prints the pointer.
 	recv := Arg{Value: 1, IsInaccurate: true}
 	if runtime.GOARCH == "386" {
-		recv = Arg{Value: 1, IsPtr: true}
+		recv = Arg{IsPtr: true}
 	}
 	want := []*Goroutine{
 		{
@@ -3752,19 +6625,19 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						// not.
 						"github.com/maruel/panicparse/v2/cmd/panic/internal/utf8.(*Strùct).Pànic",
 						Args{Values: []Arg{recv}},
-						// See TestCallUTF8 in stack_test.go for exercising the methods on
-						// Call in this situation.
+						// See the UTF8 case of TestCall in stack_test.go for exercising the
+						// methods on Call in this situation.
 						pathJoin(ppDir, "internal", "utf8", "utf8.go"),
-						10),
-					newCallLocal("main.init.func21", Args{}, pathJoin(ppDir, "main.go"), 322),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 340),
+						17),
+					newCallLocal("main.init.func21", Args{}, pathJoin(ppDir, "main.go"), 1029),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
 				},
 			},
 			ID:    1,
 			First: true,
 		},
 	}
-	similarGoroutines(t, want, s.Goroutines)
+	compareGoroutinesAnyPtr(t, want, s.Goroutines)
 }
 
 func pstCount(s []panicwebSignatureType, t panicwebSignatureType) int {
@@ -3779,15 +6652,7 @@ func pstCount(s []panicwebSignatureType, t panicwebSignatureType) int {
 
 // identifyPanicwebSignature tries to assign one of the predefined signature to
 // the bucket provided.
-//
-// One challenge is that the path will be different depending if this test is
-// run within GOPATH or outside.
 func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicwebSignatureType {
-	ver := ""
-	if !isInGOPATH {
-		ver = "/v2"
-	}
-
 	// The first bucket (the one calling panic()) is deterministic.
 	if b.First {
 		if len(b.IDs) != 1 {
@@ -3798,11 +6663,13 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			State: "running",
 			Stack: Stack{
 				Calls: []Call{
-					newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 80),
+					newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 155),
 				},
 			},
 		}
-		similarSignatures(t, &want, &b.Signature)
+		if diff := cmp.Diff(want, b.Signature); diff != "" {
+			t.Fatalf("Signature mismatch (-want +got):\n%s", diff)
+		}
 		return pstMain
 	}
 
@@ -3813,7 +6680,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			t.Fatalf("suspicious: %#v", b)
 			return pstUnknown
 		}
-		if b.Stack.Calls[0].ImportPath != "github.com/maruel/panicparse"+ver+"/cmd/panicweb/internal" {
+		if b.Stack.Calls[0].ImportPath != "github.com/maruel/panicparse/v2/cmd/panicweb/internal" {
 			t.Fatalf("suspicious: %q\n%#v", b.Stack.Calls[0].ImportPath, b)
 			return pstUnknown
 		}
@@ -3841,13 +6708,13 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 
 	// Find the client goroutine signatures. For the client, it is likely that
 	// they haven't all bucketed perfectly.
-	if b.CreatedBy.Calls[0].ImportPath == "github.com/maruel/panicparse"+ver+"/cmd/panicweb/internal" && b.CreatedBy.Calls[0].Func.Name == "GetAsync" {
+	if b.CreatedBy.Calls[0].ImportPath == "github.com/maruel/panicparse/v2/cmd/panicweb/internal" && b.CreatedBy.Calls[0].Func.Name == "GetAsync" {
 		// TODO(maruel): More checks.
 		return pstClient
 	}
 
 	// Now find the two goroutine started by main.
-	if b.CreatedBy.Calls[0].ImportPath == "github.com/maruel/panicparse"+ver+"/cmd/panicweb" && b.CreatedBy.Calls[0].Func.ImportPath == "main" && b.CreatedBy.Calls[0].Func.Name == "main" {
+	if b.CreatedBy.Calls[0].ImportPath == "github.com/maruel/panicparse/v2/cmd/panicweb" && b.CreatedBy.Calls[0].Func.ImportPath == "main" && b.CreatedBy.Calls[0].Func.Name == "main" {
 		if b.State == "IO wait" {
 			return pstServe
 		}
@@ -3857,7 +6724,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			if !b.Locked {
 				t.Fatal("expected Locked")
 			}
-			// This is a change detector on internal/main.go.
+			// This is a change detector on cmd/panicweb/main.go.
 			want := Stack{Calls: []Call{newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 148)}}
 			compareStacks(t, &b.CreatedBy, &want)
 			for i := range b.Stack.Calls {
@@ -3872,10 +6739,9 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			{
 				want := Stack{
 					Calls: []Call{
-						newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 63),
+						newCallLocal("main.main", Args{}, pathJoin(pwebDir, "main.go"), 138),
 					},
 				}
-				zapStacks(t, &want, &b.CreatedBy)
 				compareStacks(t, &want, &b.CreatedBy)
 			}
 			if l := len(b.IDs); l != 1 {
@@ -3902,6 +6768,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			importPath := "golang.org/x/sys/unix"
 			fn := "Nanosleep"
 			mainOS := "main_unix.go"
+			sysHangLine := 14
 			const prefix = "golang.org/x/sys@"
 			if runtime.GOOS == "windows" {
 				// SleepEx is preceded by syscall.syscalln and syscall.SyscallN.
@@ -3909,6 +6776,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 				importPath = "golang.org/x/sys/windows"
 				fn = "SleepEx"
 				mainOS = "main_windows.go"
+				sysHangLine = 15
 			}
 			if b.Stack.Calls[callIdx].Func.ImportPath != importPath || b.Stack.Calls[callIdx].Func.Name != fn {
 				t.Fatalf("expected %q & %q, got %#v", importPath, fn, b.Stack.Calls[callIdx].Func)
@@ -3923,18 +6791,14 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			}
 			{
 				want := []Call{
-					newCallLocal("main.sysHang", Args{}, pathJoin(pwebDir, mainOS), 12),
+					newCallLocal("main.sysHang", Args{}, pathJoin(pwebDir, mainOS), sysHangLine),
 					newCallLocal(
 						"main.main.func3",
 						Args{},
 						pathJoin(pwebDir, "main.go"),
-						65),
+						140),
 				}
-				got := b.Stack.Calls[callIdx+1:]
-				for i := range want {
-					zapCalls(t, &want[i], &got[i])
-				}
-				if diff := cmp.Diff(want, got); diff != "" {
+				if diff := cmp.Diff(want, b.Stack.Calls[callIdx+1:]); diff != "" {
 					t.Fatalf("rest of stack mismatch (-want +got):\n%s", diff)
 				}
 			}
@@ -3988,4 +6852,220 @@ func createTree(t *testing.T, root string, tree map[string]string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// goarchList is a list of GOARCH values.
+type goarchList []string
+
+var allPlatforms goarchList
+
+const pointer uint64 = 0x2fffffff
+const pointerStr = "0x2fffffff"
+
+func testAugmentCommon(t *testing.T, content []byte, mayBeInlined bool, want Stack) {
+	// Analyze it.
+	prefix := bytes.Buffer{}
+	s, suffix, err := ScanSnapshot(bytes.NewBuffer(content), &prefix, defaultOpts())
+	if err != nil {
+		t.Fatalf("failed to parse input: %v", err)
+	}
+	if got := prefix.String(); got != "panic: ooh\n\n" {
+		t.Fatalf("Unexpected panic output:\n%#v", got)
+	}
+	compareString(t, "exit status 2\n", string(suffix))
+	if !s.guessPaths() {
+		t.Error("expected success")
+	}
+
+	if err := s.augment(); err != nil {
+		t.Errorf("augment() returned %v", err)
+	}
+	got := s.Goroutines[0].Stack
+	zapPointers(&want, &got)
+
+	// With a non-pointer method, elided argument can be shown. It's only for
+	// test case "non-pointer method".
+	if mayBeInlined {
+		for j := range got.Calls {
+			if !want.Calls[j].Args.Elided {
+				got.Calls[j].Args.Elided = false
+			}
+			if got.Calls[j].Args.Values == nil {
+				want.Calls[j].Args.Values = nil
+			}
+		}
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Logf("Different (-want +got):\n%s", diff)
+		t.Logf("Output:\n%s", content)
+		t.FailNow()
+	}
+}
+
+func overrideEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, e := range env {
+		if strings.HasPrefix(e, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
+}
+
+// getCrash returns the output of "go run main", a file or a package directory,
+// run in the directory of main.
+func getCrash(t *testing.T, main string, disableInline bool) []byte {
+	args := []string{"run"}
+	if disableInline {
+		// Disable both optimization (-N) and inlining (-l).
+		args = append(args, "-gcflags", "-N -l")
+	}
+	cmd := exec.CommandContext(t.Context(), "go", append(args, main)...)
+	cmd.Dir = filepath.Dir(main)
+	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "all")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("expected error since this is supposed to crash")
+	}
+	return out
+}
+
+// zapPointers zaps out pointers in got.
+func zapPointers(want, got *Stack) {
+	for i := range got.Calls {
+		if i >= len(want.Calls) {
+			// When using GOTRACEBACK=2, it'll include runtime.main() and
+			// runtime.goexit(). Ignore these since they could be changed in a future
+			// version.
+			got.Calls = got.Calls[:len(want.Calls)]
+			break
+		}
+		gotArgs := got.Calls[i].Args
+		ptrsToReplace := zapPointersInArgs(want.Calls[i].Args, gotArgs)
+		for _, ptr := range ptrsToReplace {
+			for k := range gotArgs.Processed {
+				gotArgs.Processed[k] = strings.ReplaceAll(gotArgs.Processed[k], ptr, pointerStr)
+			}
+		}
+	}
+}
+
+func zapPointersInArgs(want, got Args) (ptrs []string) {
+	for j := range got.Values {
+		if j >= len(want.Values) {
+			break
+		}
+		if want.Values[j].IsAggregate && got.Values[j].IsAggregate {
+			ptrs = append(ptrs, zapPointersInArgs(want.Values[j].Fields, got.Values[j].Fields)...)
+		} else if want.Values[j].IsPtr && got.Values[j].IsPtr {
+			// Record the existing pointer value and then replace.
+			ptrs = append(ptrs, fmt.Sprintf("0x%x", got.Values[j].Value))
+			got.Values[j].Value = want.Values[j].Value
+		}
+	}
+	return ptrs
+}
+
+func compareBuckets(t *testing.T, want, got []*Bucket) {
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Bucket mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// getHeadersSnapshot returns two goroutines created by one function from
+// goroutines 3 and 1, sharing one of their labels.
+func getHeadersSnapshot(t *testing.T) *Snapshot {
+	data := []string{
+		"goroutine 6 [chan receive] {a: \"<x y>\", b: 1}:",
+		"main.mainImpl.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+		"created by main.mainImpl in goroutine 3",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+		"",
+		"goroutine 7 [chan receive] {a: \"<x y>\"}:",
+		"main.mainImpl.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
+		"created by main.mainImpl in goroutine 1",
+		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
+		"",
+	}
+	s, _, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// ancestorsCreatedBy is the HTML of the creator of goroutines 8 and 7 of
+// getAncestorsSnapshot.
+const ancestorsCreatedBy = ` <span class="created">Created by: <span class="call hastooltip"><span class="tooltip">` +
+	"SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n" +
+	`</span><a href="file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go">main.go:204</a> <span class="FuncMain Exported">` +
+	"\n" + `<a href="https://godoc.org/main">main.panicGoroutineCreators</a></span>()` + "\n</span></span>"
+
+// reAncestorSummary matches the summary of an ancestor in the HTML output.
+var reAncestorSummary = regexp.MustCompile(`(?s)<details class="ancestor"><summary>(.*?)</summary>`)
+
+// ancestorSummaries returns the summaries of the ancestors in the HTML output.
+func ancestorSummaries(html string) []string {
+	matches := reAncestorSummary.FindAllStringSubmatch(html, -1)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// getAncestorsSnapshot returns two goroutines with the same signature,
+// created by goroutines 8 and 7 that goroutine 1 created, captured from
+// "panic goroutine_ancestors".
+func getAncestorsSnapshot(t *testing.T) *Snapshot {
+	data := []string{
+		"goroutine 9 [sleep]:",
+		"time.Sleep(0xdf8475800)",
+		"\t/goroot/src/runtime/time.go:368 +0x165",
+		"main.spawnSleepers.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:220 +0x2b",
+		"created by main.spawnSleepers in goroutine 8",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"[originating from goroutine 8]:",
+		"main.spawnSleepers(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"main.panicGoroutineCreators.func1(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:206 +0x1c",
+		"created by main.panicGoroutineCreators",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"[originating from goroutine 1]:",
+		"main.panicGoroutineCreators(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"",
+		"goroutine 17 [sleep]:",
+		"time.Sleep(0xdf8475800)",
+		"\t/goroot/src/runtime/time.go:368 +0x165",
+		"main.spawnSleepers.func1()",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:220 +0x2b",
+		"created by main.spawnSleepers in goroutine 7",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"[originating from goroutine 7]:",
+		"main.spawnSleepers(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:218 +0x9f",
+		"main.panicGoroutineCreators.func1(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:206 +0x1c",
+		"created by main.panicGoroutineCreators",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"[originating from goroutine 1]:",
+		"main.panicGoroutineCreators(...)",
+		"\t/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:204 +0xc6",
+		"",
+	}
+	s, suffix, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if len(suffix) != 0 {
+		t.Fatalf("unexpected suffix %q", suffix)
+	}
+	return s
 }

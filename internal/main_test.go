@@ -55,6 +55,17 @@ func TestProcess(t *testing.T) {
 		"\t/gopath/src/probe/main.go:45 +0xca",
 		"",
 	}, "\n")
+	// Captured from go1.27.5 built with -gcflags=-trimpath=<source file>.
+	unknownFile := strings.Join([]string{
+		"panic: 42",
+		"",
+		"goroutine 1 [running]:",
+		"main.crash(0x2a)",
+		"\t??:4 +0x2c",
+		"main.main()",
+		"\t??:8 +0x18",
+		"",
+	}, "\n")
 	data := []struct {
 		name    string
 		in      string
@@ -126,6 +137,45 @@ func TestProcess(t *testing.T) {
 				"    main main.go:45 main()\n" +
 				"\n",
 		},
+		{
+			name: "TwoSnapshots",
+			in: "Ya\n" + simple +
+				"Ye\n" + string(internaltest.PanicOutputs()["int"]) +
+				"Yo\n",
+			palette: &Palette{},
+			simil:   stack.AnyPointer,
+			path:    basePath,
+			// This is a change detector on cmd/panic/main.go.
+			want: "Ya\n" +
+				"GOTRACEBACK=all\n" +
+				"panic: simple\n\n" +
+				"1: running\n" +
+				"    main main.go:76 main()\n\n" +
+				"Ye\n" +
+				"GOTRACEBACK=all\n" +
+				"panic: 42\n\n" +
+				"1: running\n" +
+				"    main main.go:95  panicint(0x2a)\n" +
+				"    main main.go:924 init.func10()\n" +
+				"    main main.go:78  main()\n\n" +
+				"Yo\n",
+		},
+		{
+			name:    "UnknownFileBasePath",
+			in:      unknownFile,
+			palette: &Palette{},
+			simil:   stack.AnyPointer,
+			path:    basePath,
+			want:    "panic: 42\n\n1: running\n    main :4 crash(0x2a)\n    main :8 main()\n\n",
+		},
+		{
+			name:    "UnknownFileFullPath",
+			in:      unknownFile,
+			palette: &Palette{},
+			simil:   stack.AnyPointer,
+			path:    fullPath,
+			want:    "panic: 42\n\n1: running\n    main ??:4 crash(0x2a)\n    main ??:8 main()\n\n",
+		},
 	}
 	for i, line := range data {
 		t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
@@ -138,36 +188,6 @@ func TestProcess(t *testing.T) {
 			compareString(t, line.want, out.String())
 		})
 	}
-}
-
-func TestProcessTwoSnapshots(t *testing.T) {
-	t.Parallel()
-	out := bytes.Buffer{}
-	in := bytes.Buffer{}
-	in.WriteString("Ya\n")
-	in.Write(internaltest.PanicOutputs()["simple"])
-	in.WriteString("Ye\n")
-	in.Write(internaltest.PanicOutputs()["int"])
-	in.WriteString("Yo\n")
-	err := process(&in, &out, &Palette{}, stack.AnyPointer, basePath, false, true, "", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// This is a change detector on main.go.
-	want := ("Ya\n" +
-		"GOTRACEBACK=all\n" +
-		"panic: simple\n\n" +
-		"1: running\n" +
-		"    main main.go:76 main()\n\n" +
-		"Ye\n" +
-		"GOTRACEBACK=all\n" +
-		"panic: 42\n\n" +
-		"1: running\n" +
-		"    main main.go:95  panicint(0x2a)\n" +
-		"    main main.go:405 init.func9()\n" +
-		"    main main.go:78  main()\n\n" +
-		"Yo\n")
-	compareString(t, want, out.String())
 }
 
 func TestMainFn(t *testing.T) {
