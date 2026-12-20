@@ -20,3 +20,17 @@
   - Channel, map, func, byte, rune, uintptr and named scalar arguments no
     longer shift the following ones.
   - A partly elided aggregate ends with `...`, e.g. `T{...}`.
+- Source analysis finds the function by the name in the stack dump, including
+  a method whose receiver is an alias, or an alias of a pointer type, declared
+  in the same file, a `//go:linkname` target such as `time.Sleep`, and the
+  Go 1.24 name of a closure of an inlined function. A function written on one
+  line, several functions on one line, and a function literal now decode with
+  their own signature; a closure was decoded with the signature of the
+  enclosing function. These frames are not decoded: one whose name matches no
+  function declared at that line, a method whose receiver is an alias declared
+  in another file, a range-over-func loop body, a method value wrapper, and a
+  closure that shares its line with another literal at the same nesting depth.
+  Sources edited after the build can still decode a frame wrongly when the
+  line falls in a function of the same name, in another literal at the same
+  depth of the same function, or, for a closure `T.f.func1` of a method whose
+  type `T` is declared in another file, in a function `f`.

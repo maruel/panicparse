@@ -573,12 +573,13 @@ func (c *Call) merge(r *Call) Call {
 	}
 }
 
-// augment decodes the arguments with the types declared by f.
+// augment decodes the arguments with the types declared by fields, the
+// receiver then the parameters of the function.
 //
 // The runtime prints one value per receiver and parameter: a word, or an
 // aggregate for a struct, array, string, slice, interface or complex number.
-func (c *Call) augment(f *ast.FuncDecl) {
-	types := extractArgumentsType(f)
+func (c *Call) augment(fields []*ast.Field) {
+	types := extractArgumentsType(fields)
 	for i := range c.Args.Values {
 		a := &c.Args.Values[i]
 		if i < len(types) {

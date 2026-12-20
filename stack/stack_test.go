@@ -106,7 +106,7 @@ func TestCall(t *testing.T) {
 					t.Fatal("expected function declaration")
 				}
 				call := Call{Args: Args{Values: line.args}}
-				call.augment(decl)
+				call.augment(declFields(decl))
 				if diff := cmp.Diff(line.want, call.Args.Processed); diff != "" {
 					t.Fatalf("decoded arguments (-want +got):\n%s", diff)
 				}
@@ -139,7 +139,7 @@ func FuzzCall(f *testing.F) {
 		want := tree.decode()
 		done := make(chan struct{})
 		go func() {
-			call.augment(decl)
+			call.augment(declFields(decl))
 			close(done)
 		}()
 		select {

@@ -9,6 +9,8 @@ package stack
 import (
 	"bytes"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"math/bits"
 	"os"
 	"os/exec"
@@ -413,6 +415,200 @@ func TestAugment(t *testing.T) {
 						"/root/main.go",
 						8),
 					newCallSrc("main.main", Args{}, "/root/main.go", 4),
+				},
+			},
+		},
+		{
+			"one-line method",
+			`func main() {
+				V{7}.f(struct{}{}, 42)
+			}
+			type V struct{ i int }
+			func (v V) f(a struct{}, n int) { panic("ooh") }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.V.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+								{IsAggregate: true},
+								{Value: 42},
+							},
+							Processed: []string{"V{0x7}", "struct{}{}", "42"},
+						},
+						"/root/main.go",
+						6),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"methods through an alias receiver",
+			`func main() {
+				(&A{7}).g(41)
+			}
+			type T struct{ i int }
+			type A = T
+			func (a *A) g(n int) { a.f(n + 1) }
+			func (a A) f(n int) { panic("ooh") }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.T.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}},
+								{Value: 42},
+							},
+							Processed: []string{"A{0x7}", "42"},
+						},
+						"/root/main.go",
+						8),
+					newCallSrc(
+						"main.(*T).g",
+						Args{
+							Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 41}},
+							Processed: []string{"*A(0x2fffffff)", "41"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"method through an alias of a pointer type",
+			`func main() {
+				P(&T{7}).m(42, true)
+			}
+			type T struct{ i int }
+			type P = *T
+			func (p P) m(n int, ok bool) { panic("ooh") }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.(*T).m",
+						Args{
+							Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}, {Value: 1}},
+							Processed: []string{"P(0x2fffffff)", "42", "true"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"two functions on one line",
+			`func main() {
+				f(41)
+			}
+			func f(n int) { g("ooh", n+1) }; func g(s string, n int) { panic(s) }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.g",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+								{Value: 42},
+							},
+							Processed: []string{"string(0x2fffffff, len=3)", "42"},
+						},
+						"/root/main.go",
+						5),
+					newCallSrc("main.f", Args{Values: []Arg{{Value: 41}}, Processed: []string{"41"}}, "/root/main.go", 5),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"closure with arguments",
+			`func main() {
+				f(9)
+			}
+			func f(b byte) {
+				func(s string, n int) {
+					panic(s)
+				}("ooh", 42)
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f.func1",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+								{Value: 42},
+							},
+							Processed: []string{"string(0x2fffffff, len=3)", "42"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 8),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"closure on its declaration line",
+			`func main() {
+				f(9)
+			}
+			func f(b byte) { func(s string, n int) { panic(s) }("ooh", 42) }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f.func1",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+								{Value: 42},
+							},
+							Processed: []string{"string(0x2fffffff, len=3)", "42"},
+						},
+						"/root/main.go",
+						5),
+					newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 5),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"closures sharing a line are not decoded",
+			`func main() {
+				f(9)
+			}
+			func f(b byte) { func(n int) {}(1); func(s string, n int) { panic(s) }("ooh", 42) }`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f.func2",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+								{Value: 42},
+							},
+						},
+						"/root/main.go",
+						5),
+					newCallSrc("main.f", Args{Values: []Arg{{Value: 9}}, Processed: []string{"9"}}, "/root/main.go", 5),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
 				},
 			},
 		},
@@ -1566,29 +1762,188 @@ func TestAugmentErr(t *testing.T) {
 	}
 }
 
-func TestLineToByteOffsets(t *testing.T) {
+func TestParsedFile(t *testing.T) {
 	t.Parallel()
-	src := "\n\n\n"
-	want := []int{0, 0, 1, 2, 3}
-	if diff := cmp.Diff(want, lineToByteOffsets([]byte(src))); diff != "" {
-		t.Error(diff)
-	}
-	src = "hello"
-	want = []int{0, 0}
-	if diff := cmp.Diff(want, lineToByteOffsets([]byte(src))); diff != "" {
-		t.Error(diff)
-	}
-	src = "this\nis\na\ntest"
-	want = []int{0, 0, 5, 8, 10}
-	if diff := cmp.Diff(want, lineToByteOffsets([]byte(src))); diff != "" {
-		t.Error(diff)
-	}
+	t.Run("funcFields", func(t *testing.T) {
+		t.Parallel()
+		const src = `package main
+
+type V struct{}
+type G[T any] struct{}
+
+func (v V) val(a int) {}
+func (v *V) ptr(b int) {}
+func (g G[T]) gval(c int) {}
+func (g *G[T]) gptr(d int) {}
+func gen[T any](e int) {}
+func init() { func(f int) {}(1) }
+var glob = func(g int) {}
+func outer(h int) {
+	func(i int) {
+		func(j int) {}(1)
+	}(1)
+	for range seq { func(k int) {}(1) }
+}
+func a(l int) {}; func b(m int) {}
+type A = V
+func (x A) aval(n int) {}
+func (x *A) aptr(o int) {}
+//go:linkname sleep time.Sleep
+func sleep(ns int64) {}
+func small(c byte) {
+	func(b bool, n int) {}(true, 42)
+}
+func (v V) twin(p int) {}; func (g G[T]) twin(q int) {}
+type Reader struct{}
+type Writer struct{}
+func (w *Writer) Read(r int) {}
+type B = A
+func (x B) bval(s int) {}
+func (u U) uval(t int) {}
+func init() { func(v int) {}(1) }; func init() { func(w int) {}(1) }
+type PT = *V
+func (p PT) pm(a int) {}
+type Server struct{}
+func Serve(c int) { func(d float64) {}(1) }
+func func2(e int) { func(f int) {}(1) }
+`
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "main.go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := newParsedFile(fset, f)
+		data := []struct {
+			name string
+			line int
+			want []string
+		}{
+			{"main.V.val", 6, []string{"v", "a"}},
+			{"main.(*V).ptr", 7, []string{"v", "b"}},
+			{"main.G[...].gval", 8, []string{"g", "c"}},
+			{"main.(*G[...]).gptr", 9, []string{"g", "d"}},
+			{"main.gen[...]", 10, []string{"e"}},
+			{"main.init.0", 11, nil},
+			{"main.init.0.func1", 11, []string{"f"}},
+			{"main.init.func1", 12, []string{"g"}},
+			{"main.outer", 14, []string{"h"}},
+			{"main.outer.func1", 14, []string{"i"}},
+			{"main.outer.func1.1", 15, []string{"j"}},
+			// The compiler names a literal in an inlined literal this way.
+			{"main.outer.func1.func1", 15, []string{"j"}},
+			{"main.outer-range1.1", 17, []string{"k"}},
+			{"main.a", 19, []string{"l"}},
+			{"main.b", 19, []string{"m"}},
+			// Alias receivers print the aliased type.
+			{"main.V.aval", 21, []string{"x", "n"}},
+			{"main.(*V).aptr", 22, []string{"x", "o"}},
+			{"time.Sleep", 24, []string{"ns"}},
+			// Go 1.24 names a closure of an inlined function this way.
+			{"main.main.func1.small.1", 26, []string{"b", "n"}},
+			{"main.main.gowrap5.a1.small.1", 26, []string{"b", "n"}},
+			// No match.
+			{"main.V.val", 7, nil},
+			{"main.V.valx", 6, nil},
+			{"main.(*V).val", 6, nil},
+			{"main.renamed", 6, nil},
+			{"main.V.val-fm", 6, nil},
+			{"main.init.func1", 11, nil},
+			{"main.outer.func1", 13, nil},
+			{"main.outer.func1.1", 14, nil},
+			{"main.outer-range1", 17, nil},
+			{"main.V.aptr", 22, nil},
+			{"main.main.small", 25, nil},
+			// Methods twin of two types span the line.
+			{"main.V.twin", 28, []string{"v", "p"}},
+			{"main.G[...].twin", 28, []string{"g", "q"}},
+			{"main.(*Writer).Read", 31, []string{"w", "r"}},
+			// Writer is a defined type, not an alias of Reader.
+			{"main.(*Reader).Read", 31, nil},
+			// B is an alias of an alias of V.
+			{"main.V.bval", 33, []string{"x", "s"}},
+			{"main.B.bval", 33, nil},
+			{"main.G.bval", 33, nil},
+			// U is declared in another file.
+			{"main.U.uval", 34, []string{"u", "t"}},
+			{"main.V.uval", 34, nil},
+			// Two init functions span the line.
+			{"main.init.1.func1", 35, nil},
+			// PT is an alias of a pointer type.
+			{"main.(*V).pm", 37, []string{"p", "a"}},
+			{"main.V.pm", 37, nil},
+			{"main.PT.pm", 37, nil},
+			{"main.Serve.func1", 39, []string{"d"}},
+			{"main.main.Serve.func1", 39, []string{"d"}},
+			// A closure of method Serve, not of function Serve.
+			{"main.(*Server).Serve.func1", 39, nil},
+			{"main.Server.Serve.func1", 39, nil},
+			{"main.func2", 40, []string{"e"}},
+			{"main.func2.func1", 40, []string{"f"}},
+			// The literal func1 in a literal func2 of outer, not a chain.
+			{"main.outer.func2.func1", 40, nil},
+		}
+		for _, line := range data {
+			fn := newFunc(line.name)
+			fields, err := p.funcFields(&fn, line.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range fields {
+				for _, n := range f.Names {
+					got = append(got, n.Name)
+				}
+			}
+			if diff := cmp.Diff(line.want, got); diff != "" {
+				t.Errorf("funcFields(%q, %d) (-want +got):\n%s", line.name, line.line, diff)
+			}
+		}
+	})
 }
 
 //
 
 const pointer uint64 = 0x2fffffff
 const pointerStr = "0x2fffffff"
+
+func TestAugmentLinkname(t *testing.T) {
+	t.Parallel()
+	main := filepath.Join(t.TempDir(), "main.go")
+	// The runtime declares time.Sleep as timeSleep under a linkname directive.
+	const src = `package main
+
+import "time"
+
+func main() {
+	go time.Sleep(time.Hour)
+	time.Sleep(100 * time.Millisecond)
+	panic("ooh")
+}
+`
+	if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	content := getCrash(t, main, true)
+	s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
+	if err != nil || s == nil {
+		t.Fatalf("parse panic: %v\n%s", err, content)
+	}
+	if !s.guessPaths() {
+		t.Fatal("could not resolve sources")
+	}
+	if err := s.augment(); err != nil {
+		t.Fatalf("analyze sources: %v", err)
+	}
+	for _, g := range s.Goroutines {
+		if c := g.Stack.Calls[0]; c.Func.Complete == "time.Sleep" {
+			if diff := cmp.Diff([]string{"3600000000000"}, c.Args.Processed); diff != "" {
+				t.Fatalf("time.Sleep arguments (-want +got):\n%s\n%s", diff, content)
+			}
+			return
+		}
+	}
+	t.Fatalf("no goroutine in time.Sleep:\n%s", content)
+}
 
 func TestAugmentGenericMethod(t *testing.T) {
 	t.Parallel()

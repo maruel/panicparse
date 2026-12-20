@@ -313,10 +313,7 @@ func (s *Snapshot) guessPaths() bool {
 //
 // Returns the last error that occurred while processing files.
 func (s *Snapshot) augment() error {
-	c := cacheAST{
-		files:  map[string][]byte{},
-		parsed: map[string]*parsedFile{},
-	}
+	c := cacheAST{parsed: map[string]*parsedFile{}}
 	var err error
 	for _, g := range s.Goroutines {
 		if err1 := c.augmentGoroutine(g); err1 != nil {
