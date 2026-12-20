@@ -231,6 +231,7 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 	type count struct {
 		ids      []int
 		creators []int
+		labels   []Label
 		first    bool
 	}
 	b := map[*Signature]*count{}
@@ -259,6 +260,16 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 			c = &count{}
 			b[key] = c
 		}
+		if len(c.ids) == 0 {
+			c.labels = slices.Clone(routine.Labels)
+		} else {
+			c.labels = slices.DeleteFunc(c.labels, func(l Label) bool {
+				return !slices.Contains(routine.Labels, l)
+			})
+			if len(c.labels) == 0 {
+				c.labels = nil
+			}
+		}
 		c.ids = append(c.ids, routine.ID)
 		if routine.CreatorID != 0 {
 			c.creators = append(c.creators, routine.CreatorID)
@@ -269,7 +280,7 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 	for signature, c := range b {
 		slices.Sort(c.ids)
 		slices.Sort(c.creators)
-		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), First: c.first})
+		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), Labels: c.labels, First: c.first})
 	}
 	// Do reverse sort.
 	sort.SliceStable(bs, func(i, j int) bool {
@@ -463,12 +474,29 @@ var (
 	inaccurateQuestionMark = []byte("?")
 )
 
+// Goroutine label sets; see goroutineheader() in src/runtime/traceback.go and
+// printquoted() in src/runtime/print.go.
+const (
+	// quotedLabel is a quoted label key or value.
+	quotedLabel = `"(?:[^"\\]|\\.)*"`
+	// labelToken is a Go 1.27 label key or value: quoted unless it only holds
+	// [0-9A-Za-z./_], so an empty string prints as nothing.
+	labelToken = `(?:[0-9A-Za-z./_]*|` + quotedLabel + `)`
+	// labelSet126 is a Go 1.26 label set, which always quotes.
+	labelSet126 = quotedLabel + `: ` + quotedLabel + `(?:, ` + quotedLabel + `: ` + quotedLabel + `)*`
+	// labelSet127 is a Go 1.27 label set.
+	labelSet127 = labelToken + `: ` + labelToken + `(?:, ` + labelToken + `: ` + labelToken + `)*`
+)
+
 // These are effectively constants.
 var (
 	// gotRoutineHeader.
-	// The goroutine labels, e.g. " {key: value}", are discarded.
-	reRoutineHeader = regexp.MustCompile("^([ \t]*)goroutine (\\d+)(?: gp=[^ ]+ m=[^ ]+(?: mp=[^ ]+)?)? \\[([^\\]]+)\\](?: \\{.*\\})?\\:$")
-	reMinutes       = regexp.MustCompile(`^(\d+) minutes$`)
+	// Go 1.26 prints the labels before "]" as ` labels:{"k": "v"}` (group 4),
+	// Go 1.27 after it as ` {k: v}` (group 5).
+	reRoutineHeader = regexp.MustCompile(`^([ \t]*)goroutine (\d+)(?: gp=[^ ]+ m=[^ ]+(?: mp=[^ ]+)?)? \[([^\]{]+)(?: labels:\{(` + labelSet126 + `)\}\]|\](?: \{(` + labelSet127 + `)\})?):$`)
+	// reLabel is one pair of a label set matched by reRoutineHeader.
+	reLabel   = regexp.MustCompile(`(` + labelToken + `): (` + labelToken + `)(?:, |$)`)
+	reMinutes = regexp.MustCompile(`^(\d+) minutes$`)
 
 	// gotUnavail.
 	reUnavail = regexp.MustCompile("^(?:\t| +)goroutine running on other thread; stack unavailable")
@@ -696,7 +724,13 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		//
 		// Look for a goroutine header.
 		if match := reRoutineHeader.FindSubmatch(trimmed); match != nil {
-			if id, ok := atou(match[2]); ok {
+			set := match[5]
+			if match[4] != nil {
+				set = match[4]
+			}
+			id, idOK := atou(match[2])
+			labels, labelsOK := parseLabels(set)
+			if idOK && labelsOK {
 				// See runtime/traceback.go.
 				// "<state>, \d+ minutes, locked to thread"
 				items := bytes.Split(match[3], commaSpace)
@@ -718,6 +752,7 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 					SleepMax: sleep,
 					Locked:   locked,
 					ID:       id,
+					Labels:   labels,
 					First:    len(s.Goroutines) == 0,
 				}
 				// Increase performance by always allocating 4 goroutines minimally.
@@ -1258,6 +1293,39 @@ func atou(s []byte) (int, bool) {
 		return n, true
 	}
 	return 0, false
+}
+
+// parseLabels parses a label set matched by reRoutineHeader, or nil.
+//
+// It returns false when a quoted key or value is not a valid Go string
+// literal.
+func parseLabels(set []byte) ([]Label, bool) {
+	if set == nil {
+		return nil, true
+	}
+	pairs := reLabel.FindAllSubmatch(set, -1)
+	labels := make([]Label, len(pairs))
+	for i, p := range pairs {
+		k, ok := unquoteLabel(p[1])
+		if !ok {
+			return nil, false
+		}
+		v, ok := unquoteLabel(p[2])
+		if !ok {
+			return nil, false
+		}
+		labels[i] = Label{Key: k, Value: v}
+	}
+	return labels, true
+}
+
+// unquoteLabel decodes a label key or value matched by labelToken.
+func unquoteLabel(b []byte) (string, bool) {
+	if len(b) == 0 || b[0] != '"' {
+		return string(b), true
+	}
+	s, err := strconv.Unquote(string(b))
+	return s, err == nil
 }
 
 // trimLeftSpace is the faster equivalent of bytes.TrimLeft(s, "\t ").

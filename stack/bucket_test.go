@@ -89,23 +89,23 @@ func TestAggregateNotAggressive(t *testing.T) {
 func TestAggregateExactMatching(t *testing.T) {
 	t.Parallel()
 	// 3 goroutines with the exact same signature, created by the same function
-	// from different goroutines.
+	// from different goroutines, with different labels.
 	data := []string{
 		"panic: runtime error: index out of range",
 		"",
-		"goroutine 6 [chan receive]:",
+		"goroutine 6 [chan receive] {a: 1, b: x}:",
 		"main.func·001({0x11000000, 2}, 3)",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"created by main.mainImpl in goroutine 3",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
 		"",
-		"goroutine 7 [chan receive]:",
+		"goroutine 7 [chan receive] {a: 1, b: y}:",
 		"main.func·001({0x11000000, 2}, 3)",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"created by main.mainImpl in goroutine 1",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
 		"",
-		"goroutine 8 [chan receive]:",
+		"goroutine 8 [chan receive] {a: 1}:",
 		"main.func·001({0x11000000, 2}, 3)",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"created by main.mainImpl in goroutine 3",
@@ -147,6 +147,7 @@ func TestAggregateExactMatching(t *testing.T) {
 			},
 			IDs:        []int{6, 7, 8},
 			CreatorIDs: []int{1, 3},
+			Labels:     []Label{{Key: "a", Value: "1"}},
 			First:      true,
 		},
 	}
@@ -156,15 +157,15 @@ func TestAggregateExactMatching(t *testing.T) {
 
 func TestAggregateAggressive(t *testing.T) {
 	t.Parallel()
-	// 3 goroutines with similar signatures.
+	// 3 goroutines with similar signatures, sharing no label.
 	data := []string{
 		"panic: runtime error: index out of range",
 		"",
-		"goroutine 6 [chan receive, 10 minutes]:",
+		"goroutine 6 [chan receive, 10 minutes] {a: 1}:",
 		"main.func·001({0x11000000, 2}, 3)",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"",
-		"goroutine 7 [chan receive, 50 minutes]:",
+		"goroutine 7 [chan receive, 50 minutes] {a: 2}:",
 		"main.func·001({0x21000000, 2}, 3)",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"",

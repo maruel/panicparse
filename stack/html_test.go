@@ -64,10 +64,20 @@ func TestAggregated(t *testing.T) {
 		t.Run("creators", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
-			if err := getCreatorsSnapshot(t).Aggregate(AnyPointer).ToHTML(&buf, ""); err != nil {
+			if err := getHeadersSnapshot(t).Aggregate(AnyPointer).ToHTML(&buf, ""); err != nil {
 				t.Fatal(err)
 			}
 			if w := "</span> in 2 goroutines</span>"; !strings.Contains(buf.String(), w) {
+				t.Fatalf("HTML misses %q", w)
+			}
+		})
+		t.Run("labels", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getHeadersSnapshot(t).Aggregate(AnyPointer).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			if w := `<span class="labels">{a: &#34;&lt;x y&gt;&#34;}</span>`; !strings.Contains(buf.String(), w) {
 				t.Fatalf("HTML misses %q", w)
 			}
 		})
@@ -309,10 +319,25 @@ func TestSnapshot(t *testing.T) {
 		t.Run("creators", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
-			if err := getCreatorsSnapshot(t).ToHTML(&buf, ""); err != nil {
+			if err := getHeadersSnapshot(t).ToHTML(&buf, ""); err != nil {
 				t.Fatal(err)
 			}
 			for _, w := range []string{"</span> in goroutine 3</span>", "</span> in goroutine 1</span>"} {
+				if !strings.Contains(buf.String(), w) {
+					t.Errorf("HTML misses %q", w)
+				}
+			}
+		})
+		t.Run("labels", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getHeadersSnapshot(t).ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []string{
+				`<span class="labels">{a: &#34;&lt;x y&gt;&#34;, b: 1}</span>`,
+				`<span class="labels">{a: &#34;&lt;x y&gt;&#34;}</span>`,
+			} {
 				if !strings.Contains(buf.String(), w) {
 					t.Errorf("HTML misses %q", w)
 				}
@@ -355,17 +380,17 @@ func loadGoroutines() ([]byte, error) {
 	return htmlRaw, nil
 }
 
-// getCreatorsSnapshot returns two goroutines created by one function from
-// goroutines 3 and 1.
-func getCreatorsSnapshot(t *testing.T) *Snapshot {
+// getHeadersSnapshot returns two goroutines created by one function from
+// goroutines 3 and 1, sharing one of their labels.
+func getHeadersSnapshot(t *testing.T) *Snapshot {
 	data := []string{
-		"goroutine 6 [chan receive]:",
+		"goroutine 6 [chan receive] {a: \"<x y>\", b: 1}:",
 		"main.func·001()",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"created by main.mainImpl in goroutine 3",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:74 +0xeb",
 		"",
-		"goroutine 7 [chan receive]:",
+		"goroutine 7 [chan receive] {a: \"<x y>\"}:",
 		"main.func·001()",
 		"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:72 +0x49",
 		"created by main.mainImpl in goroutine 1",

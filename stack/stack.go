@@ -906,6 +906,14 @@ type Goroutine struct {
 	// It is 0 when the dump does not name it, e.g. for goroutine 1 and under the
 	// race detector.
 	CreatorID int
+	// Labels are the goroutine's runtime/pprof labels, in the order of the
+	// goroutine header. runtime/pprof sorts them by key and keeps keys unique.
+	//
+	// Go 1.27 prints them by default when the main module declares go 1.27 or
+	// later, and otherwise with GODEBUG=tracebacklabels=1. Go 1.26 prints them
+	// in another form with GODEBUG=tracebacklabels=1, and prints each invalid
+	// UTF-8 byte as U+FFFD.
+	Labels []Label
 	// First is the goroutine first printed, normally the one that crashed.
 	First bool
 
@@ -947,7 +955,31 @@ func (g *Goroutine) parseCreated(line []byte) (bool, error) {
 	return true, nil
 }
 
+// Label is a goroutine label set with runtime/pprof.
+type Label struct {
+	Key   string
+	Value string
+}
+
+// String returns "key: value". The key and the value are quoted with
+// [strconv.Quote] unless they are non-empty and only hold ASCII letters,
+// digits, '.', '/' and '_'.
+func (l *Label) String() string {
+	return quoteLabel(l.Key) + ": " + quoteLabel(l.Value)
+}
+
 // Private stuff.
+
+// quoteLabel formats a label key or value for [Label.String].
+func quoteLabel(s string) string {
+	plain := s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return ('a' > r || r > 'z') && ('A' > r || r > 'Z') && ('0' > r || r > '9') && r != '.' && r != '/' && r != '_'
+	})
+	if plain {
+		return s
+	}
+	return strconv.Quote(s)
+}
 
 // nameArguments is a post-processing step where Args are 'named' with numbers.
 func nameArguments(goroutines []*Goroutine) {

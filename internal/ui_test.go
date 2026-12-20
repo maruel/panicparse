@@ -90,6 +90,8 @@ func TestBucketHeader(t *testing.T) {
 	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in goroutine 1 @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
 	b.CreatorIDs = []int{1, 3}
 	compareString(t, "C2: chan receive [2~6 minutes]D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
+	b.Labels = []stack.Label{{Key: "k", Value: "v"}}
+	compareString(t, "C2: chan receive [2~6 minutes] {k: v}D [Created by main.mainImpl in 2 goroutines @ baz.go:74]A\n", testPalette.BucketHeader(&b, basePath, false))
 
 	b = stack.Bucket{
 		State:    "b0rked",
@@ -117,6 +119,11 @@ func TestGoroutineHeader(t *testing.T) {
 	compareString(t, "C8: chan receiveD [Created by main.mainImpl in goroutine 3 @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
 	g.CreatorID = 0
 	compareString(t, "C8: chan receiveD [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+	g.Labels = []stack.Label{{Key: "a b", Value: "x\ny"}, {Key: "empty"}}
+	compareString(t, "C8: chan receive {\"a b\": \"x\\ny\", empty: \"\"}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
+	// The label set is cut to 60 runes.
+	g.Labels = []stack.Label{{Key: "k", Value: strings.Repeat("é", 70)}}
+	compareString(t, "C8: chan receive {k: \""+strings.Repeat("é", 53)+"…}D [Created by main.mainImpl @ baz.go:74]A\n", testPalette.GoroutineHeader(&g, basePath, false))
 }
 
 func TestStackLines(t *testing.T) {

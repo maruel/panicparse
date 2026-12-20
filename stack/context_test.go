@@ -196,7 +196,7 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 			in: []string{
 				"panic: ooh",
 				"",
-				"goroutine 1 [running] {key: value, \"a b\": \"c}:\"}:",
+				"goroutine 1 [running] {: , key: value, \"a b\": \"c}:\\\"\\\\\\n\\x00\\xff\\u00e9\\U0001f600\"}:",
 				"main.main()",
 				"\t/gopath/src/foo/main.go:7 +0x25",
 				"",
@@ -211,10 +211,94 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
 						},
 					},
-					ID:    1,
-					First: true,
+					ID:     1,
+					Labels: []Label{{}, {Key: "key", Value: "value"}, {Key: "a b", Value: "c}:\"\\\n\x00\xffé😀"}},
+					First:  true,
 				},
 			},
+		},
+		{
+			name: "LabelsSystem",
+			in: []string{
+				"goroutine 1 gp=0xc000002380 m=0 mp=0x5965c0 [sleep, 5 minutes, locked to thread] {a: b}:",
+				"main.main()",
+				"\t/gopath/src/foo/main.go:7 +0x25",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State:    "sleep",
+					SleepMin: 5,
+					SleepMax: 5,
+					Locked:   true,
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+						},
+					},
+					ID:     1,
+					Labels: []Label{{Key: "a", Value: "b"}},
+					First:  true,
+				},
+			},
+		},
+		{
+			name: "Labels126",
+			in: []string{
+				"goroutine 1 [sleep, 5 minutes labels:{\"\": \"\", \"brack]et\": \"{x: y}\"}]:",
+				"main.main()",
+				"\t/gopath/src/foo/main.go:7 +0x25",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State:    "sleep",
+					SleepMin: 5,
+					SleepMax: 5,
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
+						},
+					},
+					ID:     1,
+					Labels: []Label{{}, {Key: "brack]et", Value: "{x: y}"}},
+					First:  true,
+				},
+			},
+		},
+		{
+			// A malformed label set makes the line not a goroutine header.
+			name: "LabelsMalformed",
+			in: []string{
+				"goroutine 1 [running] {}:",
+				"goroutine 1 [running] {a b}:",
+				"goroutine 1 [running] {a: b,}:",
+				"goroutine 1 [running] {a: b, }:",
+				"goroutine 1 [running] {a:b}:",
+				"goroutine 1 [running] {\"a: b}:",
+				"goroutine 1 [running] {\"\\q\": b}:",
+				"goroutine 1 [running] {a: b} {c: d}:",
+				"goroutine 1 [running] {a-b: c}:",
+				"goroutine 1 [running labels:{a: b}]:",
+				"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:",
+				"goroutine 1 [running labels:{}]:",
+				"",
+			},
+			prefix: "goroutine 1 [running] {}:\n" +
+				"goroutine 1 [running] {a b}:\n" +
+				"goroutine 1 [running] {a: b,}:\n" +
+				"goroutine 1 [running] {a: b, }:\n" +
+				"goroutine 1 [running] {a:b}:\n" +
+				"goroutine 1 [running] {\"a: b}:\n" +
+				"goroutine 1 [running] {\"\\q\": b}:\n" +
+				"goroutine 1 [running] {a: b} {c: d}:\n" +
+				"goroutine 1 [running] {a-b: c}:\n" +
+				"goroutine 1 [running labels:{a: b}]:\n" +
+				"goroutine 1 [running labels:{\"a\": \"b\"}] {a: b}:\n" +
+				"goroutine 1 [running labels:{}]:\n",
+			err: io.EOF,
 		},
 
 		{
@@ -1336,7 +1420,7 @@ func TestScanSnapshotSyntheticTwoSnapshots(t *testing.T) {
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						75,
+						76,
 					),
 				},
 			},
@@ -1364,19 +1448,19 @@ func TestScanSnapshotSyntheticTwoSnapshots(t *testing.T) {
 						"main.panicint",
 						Args{Values: []Arg{{Value: 42}}},
 						pathJoin(ppDir, "main.go"),
-						94,
+						95,
 					),
 					newCallLocal(
 						"main.init.func9",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						321,
+						388,
 					),
 					newCallLocal(
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						77,
+						78,
 					),
 				},
 			},
@@ -1666,6 +1750,7 @@ func TestPanic(t *testing.T) {
 	custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
 		"args_elided":        testPanicArgsElided,
 		"goroutine_creators": testPanicGoroutineCreators,
+		"goroutine_labels":   testPanicGoroutineLabels,
 		"mismatched":         testPanicMismatched,
 		"race":               testPanicRace,
 		"str":                testPanicStr,
@@ -2042,6 +2127,96 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 	similarGoroutines(t, want, s.Goroutines)
 }
 
+func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
+	if got := len(s.Goroutines); got != 7 {
+		t.Fatalf("want 7 goroutines, got %d", got)
+	}
+	var parents, creators []int
+	for _, g := range s.Goroutines {
+		calls := slices.Concat(g.Stack.Calls, g.CreatedBy.Calls)
+		for i := range calls {
+			if f := calls[i].Func.Complete; strings.Contains(f, " ") {
+				t.Errorf("goroutine %d: Func.Complete %q holds a space", g.ID, f)
+			}
+		}
+		if g.ID == 1 {
+			continue
+		}
+		switch f := g.CreatedBy.Calls[0].Func.Complete; f {
+		case "main.panicGoroutineCreators":
+			if g.CreatorID != 1 {
+				t.Errorf("goroutine %d: want CreatorID 1, got %d", g.ID, g.CreatorID)
+			}
+			parents = append(parents, g.ID)
+		case "main.spawnSleepers":
+			creators = append(creators, g.CreatorID)
+		default:
+			t.Errorf("goroutine %d: unexpected creator %q", g.ID, f)
+		}
+	}
+	slices.Sort(parents)
+	slices.Sort(creators)
+	if len(creators) != 4 || !slices.Equal(parents, slices.Compact(slices.Clone(creators))) {
+		t.Fatalf("want 4 goroutines created by %v, got %v", parents, creators)
+	}
+	// A goroutine dumped before it sleeps lands in another bucket, so only the
+	// union of the buckets' creators is stable.
+	got := map[string][]int{}
+	for _, b := range s.Aggregate(AnyPointer).Buckets {
+		if len(b.CreatedBy.Calls) != 0 {
+			f := b.CreatedBy.Calls[0].Func.Complete
+			got[f] = append(got[f], b.CreatorIDs...)
+		}
+	}
+	for f, ids := range got {
+		slices.Sort(ids)
+		got[f] = slices.Compact(ids)
+	}
+	want := map[string][]int{"main.panicGoroutineCreators": {1}, "main.spawnSleepers": parents}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Bucket.CreatorIDs mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func testPanicGoroutineLabels(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
+	want := [][]Label{
+		{
+			{Key: "", Value: "empty key"},
+			{Key: "back\\slash", Value: "br}ace"},
+			{Key: "bad", Value: "\xff\x7f\ufffd"},
+			{Key: "co:lon", Value: "com,ma"},
+			{Key: "empty", Value: ""},
+			{Key: "new\nline", Value: "t\tab"},
+			{Key: "plain", Value: "a.b/c_d"},
+			{Key: "sp ace", Value: "q\"uote"},
+			{Key: "é", Value: "\u975e\U0001f600"},
+		},
+		{{Key: "brack]et", Value: "{x: y}"}},
+	}
+	// Goroutine IDs and order depend on scheduling, so compare the sorted sets.
+	cmpSets := func(a, b []Label) int { return len(b) - len(a) }
+	var got [][]Label
+	for _, g := range s.Goroutines {
+		if g.Labels != nil {
+			got = append(got, g.Labels)
+		}
+	}
+	slices.SortFunc(got, cmpSets)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Goroutine.Labels mismatch (-want +got):\n%s", diff)
+	}
+	got = nil
+	for _, b := range s.Aggregate(AnyPointer).Buckets {
+		if b.Labels != nil {
+			got = append(got, b.Labels)
+		}
+	}
+	slices.SortFunc(got, cmpSets)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Bucket.Labels mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
@@ -2101,7 +2276,7 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						77,
+						78,
 					),
 				},
 			},
@@ -2135,7 +2310,7 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						77,
+						78,
 					),
 				},
 			},
@@ -2175,57 +2350,6 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	want[0].First = true
 	want[1].First = false
 	similarGoroutines(t, want, s.Goroutines)
-}
-
-func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
-	if got := len(s.Goroutines); got != 7 {
-		t.Fatalf("want 7 goroutines, got %d", got)
-	}
-	var parents, creators []int
-	for _, g := range s.Goroutines {
-		calls := slices.Concat(g.Stack.Calls, g.CreatedBy.Calls)
-		for i := range calls {
-			if f := calls[i].Func.Complete; strings.Contains(f, " ") {
-				t.Errorf("goroutine %d: Func.Complete %q holds a space", g.ID, f)
-			}
-		}
-		if g.ID == 1 {
-			continue
-		}
-		switch f := g.CreatedBy.Calls[0].Func.Complete; f {
-		case "main.panicGoroutineCreators":
-			if g.CreatorID != 1 {
-				t.Errorf("goroutine %d: want CreatorID 1, got %d", g.ID, g.CreatorID)
-			}
-			parents = append(parents, g.ID)
-		case "main.spawnSleepers":
-			creators = append(creators, g.CreatorID)
-		default:
-			t.Errorf("goroutine %d: unexpected creator %q", g.ID, f)
-		}
-	}
-	slices.Sort(parents)
-	slices.Sort(creators)
-	if len(creators) != 4 || !slices.Equal(parents, slices.Compact(slices.Clone(creators))) {
-		t.Fatalf("want 4 goroutines created by %v, got %v", parents, creators)
-	}
-	// A goroutine dumped before it sleeps lands in another bucket, so only the
-	// union of the buckets' creators is stable.
-	got := map[string][]int{}
-	for _, b := range s.Aggregate(AnyPointer).Buckets {
-		if len(b.CreatedBy.Calls) != 0 {
-			f := b.CreatedBy.Calls[0].Func.Complete
-			got[f] = append(got[f], b.CreatorIDs...)
-		}
-	}
-	for f, ids := range got {
-		slices.Sort(ids)
-		got[f] = slices.Compact(ids)
-	}
-	want := map[string][]int{"main.panicGoroutineCreators": {1}, "main.spawnSleepers": parents}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("Bucket.CreatorIDs mismatch (-want +got):\n%s", diff)
-	}
 }
 
 func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {

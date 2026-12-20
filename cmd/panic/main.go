@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -183,6 +184,62 @@ func panicChanStruct(_ chan struct{}) {
 	panic("test")
 }
 
+// panicGoroutineCreators starts two goroutines that each start two goroutines
+// with spawnSleepers, then panics.
+func panicGoroutineCreators() {
+	var started sync.WaitGroup
+	for range 2 {
+		started.Add(1)
+		go func() {
+			spawnSleepers(&started)
+			started.Done()
+			time.Sleep(time.Minute)
+		}()
+	}
+	started.Wait()
+	panicint(42)
+}
+
+// spawnSleepers starts two goroutines that sleep.
+func spawnSleepers(started *sync.WaitGroup) {
+	for range 2 {
+		started.Add(1)
+		go func() {
+			started.Done()
+			time.Sleep(time.Minute)
+		}()
+	}
+}
+
+// panicGoroutineLabels starts a goroutine with labels set by
+// pprof.SetGoroutineLabels and one inside pprof.Do, then panics. The labels
+// hold characters that the runtime quotes or escapes.
+func panicGoroutineLabels() {
+	var started sync.WaitGroup
+	started.Add(2)
+	go func() {
+		pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels(
+			"", "empty key",
+			"back\\slash", "br}ace",
+			"bad", "\xff\x7f\ufffd",
+			"co:lon", "com,ma",
+			"empty", "",
+			"new\nline", "t\tab",
+			"plain", "a.b/c_d",
+			"sp ace", "q\"uote",
+			"é", "\u975e\U0001f600",
+		)))
+		started.Done()
+		time.Sleep(time.Minute)
+	}()
+	go pprof.Do(context.Background(), pprof.Labels("brack]et", "{x: y}"), func(context.Context) {
+		started.Done()
+		time.Sleep(time.Minute)
+	})
+	started.Wait()
+	panicint(42)
+}
+
 /* TODO(maruel): This is not detected!
 func panicRaceUnaligned() {
 	if !raceEnabled {
@@ -299,6 +356,11 @@ var types = map[string]struct {
 		},
 	},
 
+	"goroutine_creators": {
+		"one function starts goroutines from two goroutines before panicking",
+		panicGoroutineCreators,
+	},
+
 	"goroutine_dedupe_pointers": {
 		"start 100 goroutines with different pointers before panicking",
 		func() {
@@ -313,6 +375,11 @@ var types = map[string]struct {
 			wg.Wait()
 			panicint(42)
 		},
+	},
+
+	"goroutine_labels": {
+		"goroutines with runtime/pprof labels that need quoting",
+		panicGoroutineLabels,
 	},
 
 	"int": {
@@ -441,11 +508,6 @@ var types = map[string]struct {
 			s := ùtf8.Strùct{}
 			s.Pànic()
 		},
-	},
-
-	"goroutine_creators": {
-		"one function starts goroutines from two goroutines before panicking",
-		panicGoroutineCreators,
 	},
 }
 
@@ -981,30 +1043,3 @@ func recurse494() { recurse493() }
 func recurse495() { recurse494() }
 func recurse496() { recurse495() }
 func recurse497() { recurse496() }
-
-// panicGoroutineCreators starts two goroutines that each start two goroutines
-// with spawnSleepers, then panics.
-func panicGoroutineCreators() {
-	var started sync.WaitGroup
-	for range 2 {
-		started.Add(1)
-		go func() {
-			spawnSleepers(&started)
-			started.Done()
-			time.Sleep(time.Minute)
-		}()
-	}
-	started.Wait()
-	panicint(42)
-}
-
-// spawnSleepers starts two goroutines that sleep.
-func spawnSleepers(started *sync.WaitGroup) {
-	for range 2 {
-		started.Add(1)
-		go func() {
-			started.Done()
-			time.Sleep(time.Minute)
-		}()
-	}
-}

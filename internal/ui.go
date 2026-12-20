@@ -66,6 +66,7 @@ func (p *Palette) GoroutineHeader(g *stack.Goroutine, pf pathFormat, multipleGor
 	if g.Locked {
 		extra += " [locked]"
 	}
+	extra += labelsString(g.Labels)
 	var creators []int
 	if g.CreatorID != 0 {
 		creators = []int{g.CreatorID}
@@ -96,6 +97,7 @@ func (p *Palette) BucketHeader(b *stack.Bucket, pf pathFormat, multipleBuckets b
 	if b.Locked {
 		extra += " [locked]"
 	}
+	extra += labelsString(b.Labels)
 	if c := pf.createdByString(&b.Signature, b.CreatorIDs); c != "" {
 		extra += p.CreatedBy + " [Created by " + c + "]"
 	}
@@ -210,6 +212,25 @@ func (pf pathFormat) createdByString(s *stack.Signature, creators []int) string 
 		in = " in " + strconv.Itoa(len(creators)) + " goroutines"
 	}
 	return c.Func.DirName + "." + c.Func.Name + in + " @ " + pf.formatCall(c)
+}
+
+// maxLabelsLen is the maximum number of runes of a header's label set.
+const maxLabelsLen = 60
+
+// labelsString formats labels for a header, truncated to maxLabelsLen runes.
+func labelsString(labels []stack.Label) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	items := make([]string, len(labels))
+	for i := range labels {
+		items[i] = labels[i].String()
+	}
+	s := "{" + strings.Join(items, ", ") + "}"
+	if r := []rune(s); len(r) > maxLabelsLen {
+		s = string(r[:maxLabelsLen-2]) + "…}"
+	}
+	return " " + s
 }
 
 // calcBucketsLengths returns the maximum length of the source lines and

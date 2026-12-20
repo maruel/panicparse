@@ -10,8 +10,18 @@
   sources are elsewhere.
 - Standard library frames are recognized when the Go toolchain was downloaded
   into the module cache.
-- Goroutine headers with labels, which Go 1.27 prints by default, e.g.
-  `goroutine 1 [running] {key: value}:`, are parsed. The labels are discarded.
+- Goroutine labels set with `runtime/pprof` are parsed from the goroutine
+  header into the new `Goroutine.Labels`, with quoted keys and values decoded.
+  Go 1.27 prints them, e.g. `goroutine 1 [running] {key: value}:`, by
+  default when the main module declares `go 1.27` or later and otherwise with
+  `GODEBUG=tracebacklabels=1`. Go 1.26 prints them with
+  `GODEBUG=tracebacklabels=1`, e.g.
+  `goroutine 1 [running labels:{"key": "value"}]:`, which was misparsed. A
+  header whose label set is malformed is not a goroutine header. The new
+  `Bucket.Labels` holds the labels that all goroutines of a bucket share;
+  labels do not change bucketing. `pp` shows them after the state, cut to 60
+  characters, e.g. `1: sleep {"brack]et": "{x: y}"} [Created by ...]`, and
+  the HTML output shows them in full.
 - Source analysis supports the generic methods added in Go 1.27.
 - `Args.Processed` and the `pp` output decode more arguments from the sources:
   - A value receiver is the first argument, e.g. `crashy.die(crashy{}, 42)`.

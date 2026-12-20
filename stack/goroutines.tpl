@@ -230,6 +230,8 @@
       </h1>
       {{if $e.Locked}} <span class="locked">[locked]</span>
       {{- end -}}
+      {{- with $e.Labels}} <span class="labels">{ {{- range $i, $l := .}}{{if $i}}, {{end}}{{$l.String}}{{end -}} }</span>
+      {{- end -}}
       {{- if $e.CreatedBy.Calls}} <span class="created">Created by: {{template "RenderCreatedBy" index $e.CreatedBy.Calls 0}}
         {{- with $e.CreatorIDs -}}
           {{- if eq (len .) 1}} in goroutine {{index . 0}}
@@ -250,6 +252,8 @@
       {{- end -}}
       </h1>
       {{if $e.Locked}} <span class="locked">[locked]</span>
+      {{- end -}}
+      {{- with $e.Labels}} <span class="labels">{ {{- range $i, $l := .}}{{if $i}}, {{end}}{{$l.String}}{{end -}} }</span>
       {{- end -}}
       {{if $e.RaceAddr}} <span class="race">Race {{if $e.RaceWrite}}write{{else}}read{{end}} @ {{printf "0x%08X" $e.RaceAddr}}</span><br>
       {{- end -}}
