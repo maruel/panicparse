@@ -15,7 +15,6 @@ import (
 	"go/token"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,7 +49,7 @@ func (c *cacheAST) augmentGoroutine(g *Goroutine) error {
 				continue
 			}
 			if f != nil {
-				augmentCall(call, f)
+				call.augment(f)
 			}
 		}
 	}
@@ -69,7 +68,7 @@ func (c *cacheAST) loadFile(fileName string) error {
 	c.parsed[fileName] = nil
 
 	if !strings.HasSuffix(fileName, ".go") {
-		// Ignore C and assembly.
+		// Ignore assembly.
 		return fmt.Errorf("cannot load non-go file %q", fileName)
 	}
 	/* #nosec G304 */
@@ -225,143 +224,30 @@ func extractArgumentsType(f *ast.FuncDecl) []string {
 	return types
 }
 
-// augmentCall walks the function and populate call accordingly.
-func augmentCall(call *Call, f *ast.FuncDecl) {
-	// vals is the top-level values not yet consumed.
-	vals := call.Args.Values
-	pop := func() *Arg {
-		// A word is expected. Replace a leading aggregate by its fields; an empty
-		// one holds no word.
-		for len(vals) != 0 && vals[0].IsAggregate {
-			vals = slices.Concat(vals[0].Fields.Values, vals[1:])
-		}
-		if len(vals) == 0 {
-			return nil
-		}
-		a := &vals[0]
-		vals = vals[1:]
-		return a
-	}
-	popFmt := func(fmtFn func(v uint64) string) string {
-		a := pop()
-		if a == nil {
-			return "<nil>"
-		}
-		if a.IsOffsetTooLarge {
-			return "_"
-		}
-		return fmtFn(a.Value)
-	}
-	popName := func() string {
-		a := pop()
-		if a == nil {
-			return "<nil>"
-		}
-		return a.wordName()
-	}
-
-	types := extractArgumentsType(f)
-	for i := 0; len(vals) != 0; i++ {
-		if i >= len(types) {
-			// These are unexpected values! Print them raw.
-			if vals[0].IsAggregate {
-				call.Args.Processed = append(call.Args.Processed, vals[0].String())
-				vals = vals[1:]
-			} else {
-				call.Args.Processed = append(call.Args.Processed, popName())
-			}
-			continue
-		}
-		t := types[i]
-		var str string
-		switch t {
-		case "float32":
-			str = popFmt(func(v uint64) string {
-				f := float64(math.Float32frombits(uint32(v & math.MaxUint32)))
-				return strconv.FormatFloat(f, 'g', -1, 32)
-			})
-		case "float64":
-			str = popFmt(func(v uint64) string {
-				f := math.Float64frombits(v)
-				return strconv.FormatFloat(f, 'g', -1, 64)
-			})
-		case "int":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatInt(signedWord(v<<(64-strconv.IntSize))>>(64-strconv.IntSize), 10)
-			})
-		case "int8":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatInt(signedWord(v<<56)>>56, 10)
-			})
-		case "int16":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatInt(signedWord(v<<48)>>48, 10)
-			})
-		case "int32", "rune":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatInt(signedWord(v<<32)>>32, 10)
-			})
-		case "int64":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatInt(signedWord(v), 10)
-			})
-		case "byte", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
-			str = popFmt(func(v uint64) string {
-				return strconv.FormatUint(v, 10)
-			})
-		case "bool":
-			str = popFmt(func(v uint64) string {
-				if v == 0 {
-					return "false"
-				}
-				return "true"
-			})
-		case "string":
-			name := popName()
-			lenStr := popFmt(func(v uint64) string {
-				return strconv.FormatUint(v, 10)
-			})
-			str = fmt.Sprintf("%s(%s, len=%s)", t, name, lenStr)
-		default:
-			switch {
-			case strings.HasPrefix(t, "*"), strings.HasPrefix(t, "chan "), strings.HasPrefix(t, "map["), t == "func",
-				i == 0 && f.Recv != nil && !vals[0].IsAggregate:
-				// These are one word. A receiver is never an interface.
-				str = fmt.Sprintf("%s(%s)", t, popName())
-			case strings.HasPrefix(t, "[]"):
-				name := popName()
-				lenStr := popFmt(func(v uint64) string {
-					return strconv.FormatUint(v, 10)
-				})
-				capStr := popFmt(func(v uint64) string {
-					return strconv.FormatUint(v, 10)
-				})
-				str = fmt.Sprintf("%s(%s len=%s cap=%s)", t, name, lenStr, capStr)
-			case vals[0].IsAggregate:
-				// The argument is an aggregate; include each of its words. An
-				// empty struct or array has none.
-				v := &vals[0].Fields
-				vals = vals[1:]
-				var fields []string
-				v.walk(func(a *Arg) {
-					fields = append(fields, a.wordName())
-				})
-				if v.elided() {
-					fields = append(fields, "...")
-				}
-				str = fmt.Sprintf("%s{%s}", t, strings.Join(fields, ", "))
-			case t == "struct{}":
-				// Up to Go 1.16, the trace is a flat list of words and an empty
-				// struct has none.
-				str = "struct{}{}"
-			default:
-				// Assumes it's an interface. For now, discard the object
-				// value, which is probably not a good idea.
-				str = fmt.Sprintf("%s(%s)", t, popName())
-				pop()
-			}
-		}
-		call.Args.Processed = append(call.Args.Processed, str)
+// decodeWord decodes a stack word as predeclared type t. It returns false for
+// any other type.
+func decodeWord(t string, v uint64) (string, bool) {
+	switch t {
+	case "float32":
+		return strconv.FormatFloat(float64(math.Float32frombits(uint32(v&math.MaxUint32))), 'g', -1, 32), true
+	case "float64":
+		return strconv.FormatFloat(math.Float64frombits(v), 'g', -1, 64), true
+	case "int":
+		return strconv.FormatInt(signedWord(v<<(64-strconv.IntSize))>>(64-strconv.IntSize), 10), true
+	case "int8":
+		return strconv.FormatInt(signedWord(v<<56)>>56, 10), true
+	case "int16":
+		return strconv.FormatInt(signedWord(v<<48)>>48, 10), true
+	case "int32", "rune":
+		return strconv.FormatInt(signedWord(v<<32)>>32, 10), true
+	case "int64":
+		return strconv.FormatInt(signedWord(v), 10), true
+	case "byte", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+		return strconv.FormatUint(v, 10), true
+	case "bool":
+		return strconv.FormatBool(v != 0), true
+	default:
+		return "", false
 	}
 }
 

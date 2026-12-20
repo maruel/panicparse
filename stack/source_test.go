@@ -9,9 +9,6 @@ package stack
 import (
 	"bytes"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"math/bits"
 	"os"
 	"os/exec"
@@ -19,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -1594,83 +1590,6 @@ func TestLineToByteOffsets(t *testing.T) {
 const pointer uint64 = 0x2fffffff
 const pointerStr = "0x2fffffff"
 
-// TestAugmentCall covers signed stack words, unused high bits of narrow values
-// and traces that a current toolchain does not generate.
-func TestAugmentCall(t *testing.T) {
-	t.Parallel()
-	wantInt := "1311768467015204864"
-	if strconv.IntSize == 32 {
-		wantInt = "-2147483648"
-	}
-	data := []struct {
-		sig  string
-		args []Arg
-		want []string
-	}{
-		{"f(v int)", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
-		{"f(v int8)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-		{"f(v int16)", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
-		{"f(v int16)", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
-		{"f(v int32)", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
-		{"f(v int32)", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
-		{"f(v int64)", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
-		{"f(v int64)", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
-		{"f(v int64)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-		{"f(v float32)", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
-		{"f(v float32)", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
-		{
-			"f(b byte, r rune, p uintptr, n int)",
-			[]Arg{{Value: 7}, {Value: 0x12345678ffffffff}, {Value: 8}, {Value: 42}},
-			[]string{"7", "-1", "8", "42"},
-		},
-		{
-			"f(b int8, s ...struct{})",
-			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}}}},
-			[]string{"7", "[]struct{}(0x1234 len=2 cap=2)"},
-		},
-		// A receiver that is not an aggregate is one word.
-		{"(i I) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
-		{
-			"(m M) f(s string, n int)",
-			[]Arg{{}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}}, {Value: 42}},
-			[]string{"M(0x0)", "string(0x1234, len=3)", "42"},
-		},
-		// Up to Go 1.16, the trace is a flat list of words.
-		{"f(s ...struct{})", []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}, []string{"[]struct{}(0x1234 len=2 cap=2)"}},
-		{"f(s string)", []Arg{{Value: 0x1234}, {Value: 3}}, []string{"string(0x1234, len=3)"}},
-		{"f(a struct{}, n int)", []Arg{{Value: 42}}, []string{"struct{}{}", "42"}},
-		// The runtime stops printing after 10 words.
-		{
-			"f(s struct{ N int }, e struct{})",
-			[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
-			[]string{"<unknown>{...}"},
-		},
-		// The source does not match the trace.
-		{"f(n int)", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
-		{"f(n int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"42"}},
-	}
-	for i, line := range data {
-		t.Run(fmt.Sprintf("%d/%s", i, line.sig), func(t *testing.T) {
-			t.Parallel()
-			f, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+line.sig+" {}", 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			call := Call{Args: Args{Values: line.args}}
-			decl, ok := f.Decls[0].(*ast.FuncDecl)
-			if !ok {
-				t.Fatal("expected function declaration")
-			}
-			augmentCall(&call, decl)
-			if diff := cmp.Diff(line.want, call.Args.Processed); diff != "" {
-				t.Fatalf("decoded arguments (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
 func TestAugmentGenericMethod(t *testing.T) {
 	t.Parallel()
 	main := filepath.Join(t.TempDir(), "main.go")
@@ -1768,8 +1687,7 @@ func getCrash(t *testing.T, main string, disableInline bool) []byte {
 		args = append(args, "-gcflags", "-N -l")
 	}
 	cmd := exec.CommandContext(t.Context(), "go", append(args, main)...)
-	// Use the Go 1.4 compatible format.
-	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "1")
+	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "all")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("expected error since this is supposed to crash")

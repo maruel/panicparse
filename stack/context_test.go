@@ -191,37 +191,33 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 		},
 
 		{
-			name: "Assembly",
+			name: "Labels",
 			in: []string{
-				"panic: reflect.Set: value of type",
+				"panic: ooh",
 				"",
-				"goroutine 16 [garbage collection]:",
-				"runtime.switchtoM()",
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0",
+				"goroutine 1 [running] {key: value, \"a b\": \"c}:\"}:",
+				"main.main()",
+				"\t/gopath/src/foo/main.go:7 +0x25",
 				"",
 			},
-			prefix: "panic: reflect.Set: value of type\n\n",
+			prefix: "panic: ooh\n\n",
 			err:    io.EOF,
 			want: []*Goroutine{
 				{
-					State: "garbage collection",
+					State: "running",
 					Stack: Stack{
 						Calls: []Call{
-							newCall(
-								"runtime.switchtoM",
-								Args{},
-								"/goroot/src/runtime/asm_amd64.s",
-								198),
+							newCall("main.main", Args{}, "/gopath/src/foo/main.go", 7),
 						},
 					},
-					ID:    16,
+					ID:    1,
 					First: true,
 				},
 			},
 		},
 
 		{
-			name: "Assembly1.3",
+			name: "Assembly",
 			in: []string{
 				"panic: reflect.Set: value of type",
 				"",
@@ -497,13 +493,13 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"goroutine 16 [garbage collection]:",
 				"\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6",
 				"runtime.switchtoM()",
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0",
+				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0 pc=0x5007be",
 				"",
 			},
 			prefix: "panic: reflect.Set: value of type\n\n",
 			suffix: "\t/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6\n" +
 				"runtime.switchtoM()\n" +
-				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0\n",
+				"\t/goroot/src/runtime/asm_amd64.s:198 fp=0xc20cfb80d8 sp=0xc20cfb80d0 pc=0x5007be\n",
 			err: errors.New("expected a function after a goroutine header, got: \"/gopath/src/gopkg.in/yaml.v2/yaml.go:153 +0xc6\""),
 			want: []*Goroutine{
 				{
@@ -521,8 +517,8 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"",
 				"goroutine 16 [garbage collection]:",
 				"github.com/maruel/panicparse/stack/stack.recurseType(0x9a3ec70, 0x8062580, 0x9a3e818, 0x50a820, 0x803a8a0)",
-				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:53 +0x845 fp=0xc20cfc66d8 sp=0xc20cfc6470",
-				"...additional frames elided...",
+				"\t/gopath/src/github.com/maruel/panicparse/stack/stack.go:53 +0x845 fp=0xc20cfc66d8 sp=0xc20cfc6470 pc=0x5007be",
+				"...5 frames elided...",
 				"created by testing.RunTests",
 				"\t/goroot/src/testing/testing.go:555 +0xa8b",
 				"",
@@ -572,13 +568,13 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"",
 				"goroutine 5 [syscall]:",
 				"runtime.notetsleepg(0x918100, 0xffffffffffffffff, 0x1)",
-				"\t/goroot/src/runtime/lock_futex.go:201 +0x52 fp=0xc208018f68 sp=0xc208018f40",
+				"\t/goroot/src/runtime/lock_futex.go:201 +0x52 fp=0xc208018f68 sp=0xc208018f40 pc=0x5007be",
 				"runtime.signal_recv(0x0)",
-				"\t/goroot/src/runtime/sigqueue.go:109 +0x135 fp=0xc208018fa0 sp=0xc208018f68",
+				"\t/goroot/src/runtime/sigqueue.go:109 +0x135 fp=0xc208018fa0 sp=0xc208018f68 pc=0x5007be",
 				"os/signal.loop()",
-				"\t/goroot/src/os/signal/signal_unix.go:21 +0x1f fp=0xc208018fe0 sp=0xc208018fa0",
+				"\t/goroot/src/os/signal/signal_unix.go:21 +0x1f fp=0xc208018fe0 sp=0xc208018fa0 pc=0x5007be",
 				"runtime.goexit()",
-				"\t/goroot/src/runtime/asm_amd64.s:2232 +0x1 fp=0xc208018fe8 sp=0xc208018fe0",
+				"\t/goroot/src/runtime/asm_amd64.s:2232 +0x1 fp=0xc208018fe8 sp=0xc208018fe0 pc=0x5007be",
 				"created by os/signal.init·1",
 				"\t/goroot/src/os/signal/signal_unix.go:27 +0x35",
 				"",
@@ -886,7 +882,7 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 		},
 
 		{
-			name: "CCode",
+			name: "NoPackage",
 			in: []string{
 				"SIGQUIT: quit",
 				"PC=0x43f349",
@@ -897,11 +893,11 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 				"runtime.netpoll(0x901b01, 0x0)",
 				"        /goroot/src/runtime/netpoll_epoll.go:68 +0xa3",
 				"findrunnable(0x8012000)",
-				"        /goroot/src/runtime/proc.c:1472 +0x485",
+				"        /goroot/src/runtime/proc.go:1472 +0x485",
 				"schedule()",
-				"        /goroot/src/runtime/proc.c:1575 +0x151",
+				"        /goroot/src/runtime/proc.go:1575 +0x151",
 				"runtime.park_m(0x80017a0)",
-				"        /goroot/src/runtime/proc.c:1654 +0x113",
+				"        /goroot/src/runtime/proc.go:1654 +0x113",
 				"runtime.mcall(0x432684)",
 				"        /goroot/src/runtime/asm_amd64.s:186 +0x5a",
 				"",
@@ -940,13 +936,13 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 							newCall(
 								"findrunnable",
 								Args{Values: []Arg{{Value: 0x8012000, IsPtr: true}}},
-								"/goroot/src/runtime/proc.c",
+								"/goroot/src/runtime/proc.go",
 								1472),
-							newCall("schedule", Args{}, "/goroot/src/runtime/proc.c", 1575),
+							newCall("schedule", Args{}, "/goroot/src/runtime/proc.go", 1575),
 							newCall(
 								"runtime.park_m",
 								Args{Values: []Arg{{Value: 0x80017a0, IsPtr: true}}},
-								"/goroot/src/runtime/proc.c",
+								"/goroot/src/runtime/proc.go",
 								1654),
 							newCall(
 								"runtime.mcall",
@@ -1828,6 +1824,7 @@ func BenchmarkScanSnapshot_Guess(b *testing.B) {
 	b.ReportAllocs()
 	data := internaltest.StaticPanicwebOutput()
 	opts := defaultOpts()
+	opts.GuessPaths = true
 	b.ResetTimer()
 	for range b.N {
 		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
@@ -2407,12 +2404,6 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 		return pstStdlib
 	}
 
-	// On older Go version, there's often an assembly stack in asm_amd64.s.
-	if b.CreatedBy.Calls[0].Func.Complete == "" {
-		if len(b.Stack.Calls) == 1 && b.Stack.Calls[0].Func.Complete == "runtime.goexit" {
-			return pstStdlib
-		}
-	}
 	t.Logf("CreatedBy import: %s", b.CreatedBy.Calls[0].ImportPath)
 	t.Logf("CreatedBy:\n%#v", b.CreatedBy)
 	t.Fatalf("unexpected thread started by non-stdlib:\n%#v", b.Stack.Calls)
