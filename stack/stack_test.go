@@ -7,6 +7,7 @@
 package stack
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -15,10 +16,12 @@ import (
 	"go/token"
 	"io"
 	"log"
+	"math/bits"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -89,83 +92,71 @@ func TestFunc(t *testing.T) {
 
 func TestCall(t *testing.T) {
 	t.Parallel()
-	// It covers signed stack words, unused high bits of narrow values and traces
-	// that do not match the source.
 	t.Run("augment", func(t *testing.T) {
 		t.Parallel()
-		wantInt := "1311768467015204864"
-		if strconv.IntSize == 32 {
-			wantInt = "-2147483648"
-		}
-		data := []struct {
-			sig  string
-			args []Arg
-			want []string
-		}{
-			{"f(v int)", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
-			{"f(v int8)", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
-			{"f(v int8)", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
-			{"f(v int8)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-			{"f(v int16)", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
-			{"f(v int16)", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
-			{"f(v int32)", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
-			{"f(v int32)", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
-			{"f(v int64)", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
-			{"f(v int64)", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
-			{"f(v int64)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
-			{"f(v float32)", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
-			{"f(v float32)", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
-			{
-				"f(b byte, r rune, p uintptr, n int)",
-				[]Arg{{Value: 7}, {Value: 0x12345678ffffffff}, {Value: 8}, {Value: 42}},
-				[]string{"7", "-1", "8", "42"},
-			},
-			{
-				"f(b int8, s ...struct{})",
-				[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}}}},
-				[]string{"7", "[]struct{}(0x1234 len=2 cap=2)"},
-			},
-			// A receiver that is not an aggregate is one word.
-			{"(i I) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
-			{
-				"(m M) f(s string, n int)",
-				[]Arg{{}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}}, {Value: 42}},
-				[]string{"M(0x0)", "string(0x1234, len=3)", "42"},
-			},
-			// A value of a named type that is not an aggregate is one word.
-			{"f(i I, n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
-			// The runtime stops printing after 10 words.
-			{
-				"f(s string)",
-				[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}}, Elided: true}}},
-				[]string{"string{0x1234, ...}"},
-			},
-			{
-				"f(s struct{ N int }, e struct{})",
-				[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
-				[]string{"<unknown>{...}"},
-			},
-			// The source does not match the trace.
-			{"f(n int)", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
-			{"f(n int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"int{0x2a}"}},
-		}
-		for i, line := range data {
+		for i, line := range augmentCases() {
 			t.Run(fmt.Sprintf("%d/%s", i, line.sig), func(t *testing.T) {
 				t.Parallel()
 				f, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+line.sig+" {}", 0)
 				if err != nil {
 					t.Fatal(err)
 				}
-				call := Call{Args: Args{Values: line.args}}
 				decl, ok := f.Decls[0].(*ast.FuncDecl)
 				if !ok {
 					t.Fatal("expected function declaration")
 				}
+				call := Call{Args: Args{Values: line.args}}
 				call.augment(decl)
 				if diff := cmp.Diff(line.want, call.Args.Processed); diff != "" {
 					t.Fatalf("decoded arguments (-want +got):\n%s", diff)
 				}
 			})
+		}
+	})
+}
+
+// FuzzCall checks that Call.augment returns and decodes each trace value to one
+// non-empty string, for any signature and argument tree.
+func FuzzCall(f *testing.F) {
+	for _, line := range augmentCases() {
+		var tree fuzzTree
+		tree.encode(&Args{Values: line.args})
+		f.Add(line.sig, []byte(tree))
+	}
+	f.Fuzz(func(t *testing.T, sig string, b []byte) {
+		file, err := parser.ParseFile(token.NewFileSet(), "args.go", "package main; func "+sig+" {}", parser.SkipObjectResolution)
+		if err != nil {
+			// Not a Go function declaration.
+			return
+		}
+		decl, ok := file.Decls[0].(*ast.FuncDecl)
+		if !ok {
+			return
+		}
+		tree := fuzzTree(b)
+		call := Call{Args: tree.decode()}
+		tree = b
+		want := tree.decode()
+		done := make(chan struct{})
+		go func() {
+			call.augment(decl)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("augment did not return")
+		}
+		if len(call.Args.Processed) != len(call.Args.Values) {
+			t.Fatalf("got %d decoded values for %d trace values: %q", len(call.Args.Processed), len(call.Args.Values), call.Args.Processed)
+		}
+		for i, s := range call.Args.Processed {
+			if s == "" {
+				t.Fatalf("decoded value %d is empty: %q", i, call.Args.Processed)
+			}
+		}
+		if diff := cmp.Diff(want.Values, call.Args.Values); diff != "" {
+			t.Fatalf("trace values mutated (-want +got):\n%s", diff)
 		}
 	})
 }
@@ -657,3 +648,166 @@ func getSignature() *Signature {
 		},
 	}
 }
+
+// augmentCase is a signature, the trace values of a call to it and their
+// decoding.
+type augmentCase struct {
+	sig  string
+	args []Arg
+	want []string
+}
+
+// augmentCases covers signed stack words, unused high bits of narrow values,
+// receivers, variadics, nested and elided aggregates, and traces that do not
+// match the source. It also seeds FuzzCall.
+func augmentCases() []augmentCase {
+	wantInt := "1311768467015204864"
+	if strconv.IntSize == 32 {
+		wantInt = "-2147483648"
+	}
+	return []augmentCase{
+		{"f(v int)", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffff007f}}, []string{"127"}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffff0080}}, []string{"-128"}},
+		{"f(v int8)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"f(v int16)", []Arg{{Value: 0xffffffff00007fff}}, []string{"32767"}},
+		{"f(v int16)", []Arg{{Value: 0xffffffff00008000}}, []string{"-32768"}},
+		{"f(v int32)", []Arg{{Value: 0x123456787fffffff}}, []string{"2147483647"}},
+		{"f(v int32)", []Arg{{Value: 0x1234567880000000}}, []string{"-2147483648"}},
+		{"f(v int64)", []Arg{{Value: 0x7fffffffffffffff}}, []string{"9223372036854775807"}},
+		{"f(v int64)", []Arg{{Value: 0x8000000000000000}}, []string{"-9223372036854775808"}},
+		{"f(v int64)", []Arg{{Value: 0xffffffffffffffff}}, []string{"-1"}},
+		{"f(v float32)", []Arg{{Value: 0x123456783fc00000}}, []string{"1.5"}},
+		{"f(v float32)", []Arg{{Value: 0x1234567880000000}}, []string{"-0"}},
+		{
+			"f(b byte, r rune, p uintptr, n int)",
+			[]Arg{{Value: 7}, {Value: 0x12345678ffffffff}, {Value: 8}, {Value: 42}},
+			[]string{"7", "-1", "8", "42"},
+		},
+		{"f(a, b int8)", []Arg{{Value: 1}, {Value: 0xff}}, []string{"1", "-1"}},
+		{
+			"f(b int8, s ...struct{})",
+			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 2}, {Value: 2}}}}},
+			[]string{"7", "[]struct{}(0x1234 len=2 cap=2)"},
+		},
+		{"f(v ...int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{}, {}, {}}}}}, []string{"[]int(0x0 len=0 cap=0)"}},
+		{
+			"f[T any](v T, s []T)",
+			[]Arg{{Value: 7}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}, {Value: 3}}}}},
+			[]string{"T(0x7)", "[]T(0x1 len=2 cap=3)"},
+		},
+		// A receiver that is not an aggregate is one word.
+		{"(i I) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		{"(p *T) f(b bool)", []Arg{{Value: 0xc000010000}, {Value: 1}}, []string{"*T(0xc000010000)", "true"}},
+		{
+			"(m M) f(s string, n int)",
+			[]Arg{{}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}}, {Value: 42}},
+			[]string{"M(0x0)", "string(0x1234, len=3)", "42"},
+		},
+		{"(s S) f()", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}}, []string{"S{0x1, 0x2}"}},
+		// A value of a named type that is not an aggregate is one word.
+		{"f(i I, n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		// Nested aggregates are flattened.
+		{
+			"f(s struct{ A struct{ B, C int }; D int }, n int)",
+			[]Arg{
+				{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}, {Value: 3}}}},
+				{Value: 42},
+			},
+			[]string{"<unknown>{0x1, 0x2, 0x3}", "42"},
+		},
+		// The runtime stops printing after 10 words.
+		{
+			"f(s string)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}}, Elided: true}}},
+			[]string{"string{0x1234, ...}"},
+		},
+		{
+			"f(s struct{ N int }, e struct{})",
+			[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
+			[]string{"<unknown>{...}"},
+		},
+		{
+			"f(a [2]string)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{
+				{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {Value: 3}}}},
+				{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x5678}}, Elided: true}},
+			}}}},
+			[]string{"[2]string{0x1234, 0x3, 0x5678, ...}"},
+		},
+		// The runtime prints _ for a word at a frame offset too large.
+		{
+			"f(s string, n int)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x1234}, {IsOffsetTooLarge: true}}}}, {IsOffsetTooLarge: true}},
+			[]string{"string(0x1234, len=_)", "_"},
+		},
+		// The source does not match the trace.
+		{"f(n int)", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
+		{"f(n int)", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"int{0x2a}"}},
+	}
+}
+
+// fuzzTree is an argument tree encoded for FuzzCall, one operation per byte so
+// that a single byte mutation adds or removes a value. The low 2 bits select the
+// operation. A word has the fuzzOffsetTooLarge flag and, from bit 3, the number
+// of little-endian value bytes that follow it, up to 8.
+type fuzzTree []byte
+
+// encode appends a, terminated by fuzzEnd or fuzzElidedEnd.
+func (t *fuzzTree) encode(a *Args) {
+	for i := range a.Values {
+		v := &a.Values[i]
+		if v.IsAggregate {
+			*t = append(*t, fuzzAggregate)
+			t.encode(&v.Fields)
+			continue
+		}
+		n := (bits.Len64(v.Value) + 7) / 8
+		op := fuzzWord | byte(n)<<3 //nolint:gosec // n is at most 8.
+		if v.IsOffsetTooLarge {
+			op |= fuzzOffsetTooLarge
+		}
+		var w [8]byte
+		binary.LittleEndian.PutUint64(w[:], v.Value)
+		*t = append(append(*t, op), w[:n]...)
+	}
+	end := fuzzEnd
+	if a.Elided {
+		end = fuzzElidedEnd
+	}
+	*t = append(*t, end)
+}
+
+// decode consumes one argument list up to its end operation or the end of t.
+func (t *fuzzTree) decode() Args {
+	var a Args
+	for len(*t) > 0 {
+		op := (*t)[0]
+		*t = (*t)[1:]
+		switch op & 3 {
+		case fuzzWord:
+			var v [8]byte
+			n := copy(v[:min(int(op>>3), 8)], *t)
+			*t = (*t)[n:]
+			a.Values = append(a.Values, Arg{Value: binary.LittleEndian.Uint64(v[:]), IsOffsetTooLarge: op&fuzzOffsetTooLarge != 0})
+		case fuzzAggregate:
+			a.Values = append(a.Values, Arg{IsAggregate: true, Fields: t.decode()})
+		case fuzzEnd:
+			return a
+		case fuzzElidedEnd:
+			a.Elided = true
+			return a
+		}
+	}
+	return a
+}
+
+const (
+	fuzzWord byte = iota
+	fuzzAggregate
+	fuzzEnd
+	fuzzElidedEnd
+)
+
+// fuzzOffsetTooLarge flags a fuzzWord.
+const fuzzOffsetTooLarge byte = 4
