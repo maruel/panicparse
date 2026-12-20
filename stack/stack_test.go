@@ -658,8 +658,8 @@ type augmentCase struct {
 }
 
 // augmentCases covers signed stack words, unused high bits of narrow values,
-// receivers, variadics, nested and elided aggregates, and traces that do not
-// match the source. It also seeds FuzzCall.
+// receivers, variadics, composite and generic type names, nested and elided
+// aggregates, and traces that do not match the source. It also seeds FuzzCall.
 func augmentCases() []augmentCase {
 	wantInt := "1311768467015204864"
 	if strconv.IntSize == 32 {
@@ -707,6 +707,40 @@ func augmentCases() []augmentCase {
 		{"(s S) f()", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}}, []string{"S{0x1, 0x2}"}},
 		// A value of a named type that is not an aggregate is one word.
 		{"f(i I, n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"I(0x7)", "42"}},
+		// Composite types are named at any depth.
+		{
+			"f(a [1][1]int, m map[string][]int, p *[]T)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}}}}}, {Value: 1}, {Value: 2}},
+			[]string{"[1][1]int{0x7}", "map[string][]int(0x1)", "*[]T(0x2)"},
+		},
+		{
+			"f(r <-chan int, s chan<- int, c chan (<-chan int), d chan<- <-chan int)",
+			[]Arg{{Value: 1}, {Value: 2}, {Value: 3}, {Value: 4}},
+			[]string{"<-chan int(0x1)", "chan<- int(0x2)", "chan (<-chan int)(0x3)", "chan<- <-chan int(0x4)"},
+		},
+		{
+			"f(s ...[]int)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}, {Value: 3}}}}},
+			[]string{"[][]int(0x1 len=2 cap=3)"},
+		},
+		{"(g G[T]) f(n int)", []Arg{{Value: 7}, {Value: 42}}, []string{"G[T](0x7)", "42"}},
+		{"(g *G[K, V]) f()", []Arg{{Value: 7}}, []string{"*G[K,V](0x7)"}},
+		{
+			"f(l List[int], m Map[string, []T], q pkg.List[pkg.T])",
+			[]Arg{{Value: 1}, {Value: 2}, {Value: 3}},
+			[]string{"List[int](0x1)", "Map[string,[]T](0x2)", "List[T](0x3)"},
+		},
+		{"f(n (int), p *(T))", []Arg{{Value: 42}, {Value: 1}}, []string{"42", "*T(0x1)"}},
+		{
+			"f(a [N]int, b [2*N]int, c [len(x)-1]int, d [pkg.N]int)",
+			[]Arg{{IsAggregate: true}, {IsAggregate: true}, {IsAggregate: true}, {IsAggregate: true}},
+			[]string{"[N]int{}", "[2 * N]int{}", "[len(x) - 1]int{}", "[pkg.N]int{}"},
+		},
+		{
+			"f(e interface{ Error() string }, a any, fn func(int) string)",
+			[]Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}, {IsAggregate: true, Fields: Args{Values: []Arg{{Value: 3}, {Value: 4}}}}, {Value: 5}},
+			[]string{"interface{...}{0x1, 0x2}", "any{0x3, 0x4}", "func(0x5)"},
+		},
 		// Nested aggregates are flattened.
 		{
 			"f(s struct{ A struct{ B, C int }; D int }, n int)",
@@ -714,7 +748,7 @@ func augmentCases() []augmentCase {
 				{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 1}, {Value: 2}}}}, {Value: 3}}}},
 				{Value: 42},
 			},
-			[]string{"<unknown>{0x1, 0x2, 0x3}", "42"},
+			[]string{"struct{...}{0x1, 0x2, 0x3}", "42"},
 		},
 		// The runtime stops printing after 10 words.
 		{
@@ -725,7 +759,7 @@ func augmentCases() []augmentCase {
 		{
 			"f(s struct{ N int }, e struct{})",
 			[]Arg{{IsAggregate: true, Fields: Args{Elided: true}}},
-			[]string{"<unknown>{...}"},
+			[]string{"struct{...}{...}"},
 		},
 		{
 			"f(a [2]string)",

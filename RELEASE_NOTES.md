@@ -20,6 +20,11 @@
   - Channel, map, func, byte, rune, uintptr and named scalar arguments no
     longer shift the following ones.
   - A partly elided aggregate ends with `...`, e.g. `T{...}`.
+  - Types are named at any depth instead of `<unknown>`, e.g. `[1][1]int`,
+    `map[string][]int`, `*[]T`, `[2 * N]int`, a receiver `G[E]` and a generic
+    instantiation `Map[string,[]int]`. A channel keeps its direction,
+    `<-chan int`. A struct or interface with fields or methods is
+    `struct{...}` or `interface{...}`.
 - Source analysis finds the function by the name in the stack dump, including
   a method whose receiver is an alias, or an alias of a pointer type, declared
   in the same file, a `//go:linkname` target such as `time.Sleep`, and the

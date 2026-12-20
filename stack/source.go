@@ -12,6 +12,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"math"
 	"os"
 	"slices"
@@ -412,68 +413,91 @@ func isCounter(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
-// name returns the name of a type.
-func name(n ast.Node) string {
-	switch t := n.(type) {
-	case *ast.InterfaceType:
-		return "interface{}"
+// typeName returns the name of type expression e as written in the source,
+// shortened to keep a trace readable:
+//   - a qualified name drops its package: "pkg.T" is "T";
+//   - a function type is "func", without its signature;
+//   - a struct or interface type with fields or methods is "struct{...}" or
+//     "interface{...}";
+//   - a variadic "...T" is the slice "[]T" that the function receives;
+//   - parentheses are dropped, except around a receive-only channel element
+//     of a bidirectional channel: "chan (<-chan T)";
+//   - type arguments are separated by "," as reflect prints them:
+//     "Map[string,[]T]".
+//   - an array length is printed by [types.ExprString]: "[2 * N]int".
+//
+// It returns "<unknown>" for an expression that is not a type.
+func typeName(e ast.Expr) string {
+	switch t := e.(type) {
 	case *ast.Ident:
 		return t.Name
 	case *ast.SelectorExpr:
 		return t.Sel.Name
+	case *ast.ParenExpr:
+		return typeName(t.X)
 	case *ast.StarExpr:
-		return "*" + name(t.X)
-	case *ast.BasicLit:
-		return t.Value
+		return "*" + typeName(t.X)
+	case *ast.ArrayType:
+		if t.Len == nil {
+			return "[]" + typeName(t.Elt)
+		}
+		return "[" + types.ExprString(t.Len) + "]" + typeName(t.Elt)
+	case *ast.Ellipsis:
+		return "[]" + typeName(t.Elt)
+	case *ast.MapType:
+		return "map[" + typeName(t.Key) + "]" + typeName(t.Value)
+	case *ast.ChanType:
+		v := typeName(t.Value)
+		switch t.Dir {
+		case ast.SEND:
+			return "chan<- " + v
+		case ast.RECV:
+			return "<-chan " + v
+		}
+		if c, ok := ast.Unparen(t.Value).(*ast.ChanType); ok && c.Dir == ast.RECV {
+			// "chan <-chan T" would be "chan<- (chan T)".
+			v = "(" + v + ")"
+		}
+		return "chan " + v
 	case *ast.FuncType:
-		// Do not print the function signature to not overload the trace.
 		return "func"
 	case *ast.StructType:
 		if len(t.Fields.List) == 0 {
 			return "struct{}"
 		}
-	}
-	// TODO(maruel): Implement anything missing.
-	return "<unknown>"
-}
-
-// fieldToType returns the name of the type of a receiver or parameter.
-func fieldToType(f *ast.Field) string {
-	switch arg := f.Type.(type) {
-	case *ast.ArrayType:
-		if arg.Len != nil {
-			// Array.
-			return "[" + name(arg.Len) + "]" + name(arg.Elt)
+		return "struct{...}"
+	case *ast.InterfaceType:
+		if len(t.Methods.List) == 0 {
+			return "interface{}"
 		}
-		// Slice.
-		return "[]" + name(arg.Elt)
-	case *ast.Ellipsis:
-		// A variadic argument is a slice.
-		return "[]" + name(arg.Elt)
-	case *ast.MapType:
-		return fmt.Sprintf("map[%s]%s", name(arg.Key), name(arg.Value))
-	case *ast.ChanType:
-		return "chan " + name(arg.Value)
-	default:
-		return name(f.Type)
+		return "interface{...}"
+	case *ast.IndexExpr:
+		return typeName(t.X) + "[" + typeName(t.Index) + "]"
+	case *ast.IndexListExpr:
+		args := make([]string, 0, len(t.Indices))
+		for _, i := range t.Indices {
+			args = append(args, typeName(i))
+		}
+		return typeName(t.X) + "[" + strings.Join(args, ",") + "]"
 	}
+	return "<unknown>"
 }
 
 // extractArgumentsType returns the name of the type of each value declared by
 // fields.
 func extractArgumentsType(fields []*ast.Field) []string {
-	var types []string
+	var names []string
 	for _, arg := range fields {
-		t := fieldToType(arg)
+		t := typeName(arg.Type)
 		mult := len(arg.Names)
 		if mult == 0 {
 			mult = 1
 		}
 		for range mult {
-			types = append(types, t)
+			names = append(names, t)
 		}
 	}
-	return types
+	return names
 }
 
 // decodeWord decodes a stack word as predeclared type t. It returns false for

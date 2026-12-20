@@ -325,6 +325,150 @@ func TestAugment(t *testing.T) {
 			},
 		},
 		{
+			"nested composite types",
+			`func main() {
+				f([1][1]int{{7}}, map[string][]int{}, make(chan int), make(chan int), &[]T{})
+			}
+			type T struct{}
+			func f(a [1][1]int, m map[string][]int, r <-chan int, s chan<- int, p *[]T) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}}}}},
+								{Value: pointer, IsPtr: true},
+								{Value: pointer, IsPtr: true},
+								{Value: pointer, IsPtr: true},
+								{Value: pointer, IsPtr: true},
+							},
+							Processed: []string{
+								"[1][1]int{0x7}", "map[string][]int(0x2fffffff)", "<-chan int(0x2fffffff)", "chan<- int(0x2fffffff)",
+								"*[]T(0x2fffffff)",
+							},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"generic instantiations",
+			`func main() {
+				f(List[int]{}, Map[string, []int]{})
+			}
+			type List[E any] struct{ p *E }
+			type Map[K comparable, V any] struct{ m map[K]V }
+			func f(l List[int], m Map[string, []int]) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{}}}},
+								{IsAggregate: true, Fields: Args{Values: []Arg{{}}}},
+							},
+							Processed: []string{"List[int]{0x0}", "Map[string,[]int]{0x0}"},
+						},
+						"/root/main.go",
+						8),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		// The runtime prints the instantiation dictionary in place of the receiver
+		// of a method of a generic type.
+		{
+			"generic non-pointer method",
+			`func main() {
+				G[int]{}.f(42)
+			}
+			type G[E any] struct{ e E }
+			func (g G[E]) f(n int) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.G[...].f",
+						Args{
+							Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
+							Processed: []string{"G[E](0x2fffffff)", "42"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"generic pointer method",
+			`func main() {
+				new(G[int]).f(42)
+			}
+			type G[E any] struct{ e E }
+			func (g *G[E]) f(n int) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.(*G[...]).f",
+						Args{
+							Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
+							Processed: []string{"*G[E](0x2fffffff)", "42"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 3),
+				},
+			},
+		},
+		{
+			"anonymous struct, constant length and func types",
+			`const N = 2
+			func main() {
+				f(struct{ a int }{42}, [N]int{3, 4}, nil)
+			}
+			func f(s struct{ a int }, a [N]int, fn func(int) string) {
+				panic("ooh")
+			}`,
+			true,
+			allPlatforms,
+			Stack{
+				Calls: []Call{
+					newCallSrc(
+						"main.f",
+						Args{
+							Values: []Arg{
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}},
+								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 3}, {Value: 4}}}},
+								{},
+							},
+							Processed: []string{"struct{...}{0x2a}", "[N]int{0x3, 0x4}", "func(0x0)"},
+						},
+						"/root/main.go",
+						7),
+					newCallSrc("main.main", Args{}, "/root/main.go", 4),
+				},
+			},
+		},
+		{
 			"non-pointer method",
 			`func main() {
 				var s S
@@ -1123,7 +1267,7 @@ func TestAugment(t *testing.T) {
 									},
 								}},
 							},
-							Processed: []string{"false", "<unknown>{0x1, 0x2, 0x3, 0x4, 0x5}", "[0]int{}", "[3]byte{0x6, 0x7, 0x8}"},
+							Processed: []string{"false", "struct{...}{0x1, 0x2, 0x3, 0x4, 0x5}", "[0]int{}", "[3]byte{0x6, 0x7, 0x8}"},
 						},
 						"/root/main.go",
 						12),
@@ -1202,7 +1346,7 @@ func TestAugment(t *testing.T) {
 									}}},
 								}},
 							},
-							Processed: []string{"true", "[1]<unknown>{...}"},
+							Processed: []string{"true", "[1][1][1][1][1][1][1][1][1][1]int{...}"},
 						},
 						"/root/main.go",
 						6),
@@ -1251,7 +1395,7 @@ func TestAugment(t *testing.T) {
 								{IsAggregate: true}, {IsAggregate: true},
 								{IsAggregate: true},
 							},
-							Processed: []string{"false", "<unknown>{0x1}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}"},
+							Processed: []string{"false", "struct{...}{0x1}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}", "[0]int{}"},
 							Elided:    true,
 						},
 						"/root/main.go",
