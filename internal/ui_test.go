@@ -53,15 +53,15 @@ func TestCalcBucketsLengths(t *testing.T) {
 	}
 	srcLen, pkgLen := calcBucketsLengths(&a, fullPath)
 	// When printing, it prints the remote path, not the transposed local path.
-	compareString(t, "/home/user/go/src/foo/baz.go:123", fullPath.formatCall(&a.Buckets[0].Signature.Stack.Calls[0]))
+	compareString(t, "/home/user/go/src/foo/baz.go:123", fullPath.formatCall(&a.Buckets[0].Stack.Calls[0]))
 	compareInt(t, len("/home/user/go/src/foo/baz.go:123"), srcLen)
-	compareString(t, "main", a.Buckets[0].Signature.Stack.Calls[0].Func.ImportPath)
+	compareString(t, "main", a.Buckets[0].Stack.Calls[0].Func.ImportPath)
 	compareInt(t, len("main"), pkgLen)
 
 	srcLen, pkgLen = calcBucketsLengths(&a, basePath)
-	compareString(t, "baz.go:123", basePath.formatCall(&a.Buckets[0].Signature.Stack.Calls[0]))
+	compareString(t, "baz.go:123", basePath.formatCall(&a.Buckets[0].Stack.Calls[0]))
 	compareInt(t, len("baz.go:123"), srcLen)
-	compareString(t, "main", a.Buckets[0].Signature.Stack.Calls[0].Func.ImportPath)
+	compareString(t, "main", a.Buckets[0].Stack.Calls[0].Func.ImportPath)
 	compareInt(t, len("main"), pkgLen)
 }
 
@@ -204,7 +204,6 @@ func newCallLocal(f string, a stack.Args, s string, l int) stack.Call {
 
 func compareInt(t *testing.T, want, got int) {
 	if want != got {
-		t.Helper()
 		t.Fatalf("%d != %d", want, got)
 	}
 }

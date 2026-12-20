@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
@@ -143,8 +143,6 @@ type Arg struct {
 	_ struct{}
 }
 
-const zeroToNine = "0123456789"
-
 // String prints the argument as the name if present, otherwise as the value.
 func (a *Arg) String() string {
 	if a.Name != "" {
@@ -162,6 +160,8 @@ func (a *Arg) String() string {
 	return fmt.Sprintf("0x%x", a.Value)
 }
 
+const zeroToNine = "0123456789"
+
 const (
 	// The pointer floor can be below 1MiB (!) on Windows.
 	// Assumes all values are above 512KiB and positive are pointers; assuming
@@ -174,20 +174,6 @@ const (
 	// code processing it.
 	pointerCeiling = uint64((^uint(0)) >> 1)
 )
-
-// SleepString returns a string "N-M minutes" if the goroutine(s) slept for a
-// long time.
-//
-// Returns an empty string otherwise.
-func (s *Signature) SleepString() string {
-	if s.SleepMax == 0 {
-		return ""
-	}
-	if s.SleepMin != s.SleepMax {
-		return fmt.Sprintf("%d~%d minutes", s.SleepMin, s.SleepMax)
-	}
-	return fmt.Sprintf("%d minutes", s.SleepMax)
-}
 
 // equal returns true only if both arguments are exactly equal.
 func (a *Arg) equal(r *Arg) bool {
@@ -327,7 +313,7 @@ func (a *Args) walk(visitor func(arg *Arg)) {
 type Location int
 
 const (
-	// LocationUnknown is the default value when Opts.GuessPaths was false.
+	// LocationUnknown is the default value when [Opts.GuessPaths] was false.
 	LocationUnknown Location = iota
 	// GoMod is a go module, it is outside $GOPATH and is inside a directory
 	// containing a go.mod file. This is considered a local copy.
@@ -378,10 +364,10 @@ type Call struct {
 	// RelSrcPath is the relative path to GOROOT, GOPATH or LocalGoMods.
 	RelSrcPath string
 	// ImportPath is the fully qualified import path as found on disk (when
-	// Opts.GuessPaths was set). Defaults to Func.ImportPath otherwise.
+	// [Opts.GuessPaths] was set). Defaults to [Func.ImportPath] otherwise.
 	//
 	// In the case of package "main", it returns the underlying path to the main
-	// package instead of "main" if Opts.GuessPaths was set.
+	// package instead of "main" if [Opts.GuessPaths] was set.
 	ImportPath string
 	// Location is the source location, if determined.
 	Location Location
@@ -413,7 +399,7 @@ func (c *Call) init(srcPath string, line int) {
 	c.ImportPath = c.Func.ImportPath
 }
 
-const testMainSrc = "_test" + string(os.PathSeparator) + "_testmain.go"
+var testMainSrc = filepath.Join("_test", "_testmain.go")
 
 // updateLocations initializes LocalSrcPath, RelSrcPath, Location and ImportPath.
 //
@@ -472,19 +458,20 @@ func (c *Call) updateLocations(goroot, localgoroot string, localgomods, gopaths 
 	// Go module path detection only works with stack traces created on the local
 	// file system.
 	for prefix, pkg := range localgomods {
-		if strings.HasPrefix(c.RemoteSrcPath, prefix+"/") {
-			c.RelSrcPath = c.RemoteSrcPath[len(prefix)+1:]
-			c.LocalSrcPath = c.RemoteSrcPath
-			if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
-				c.ImportPath = pkg + "/" + c.RelSrcPath[:i]
-			} else {
-				c.ImportPath = pkg
-			}
-			if c.Location == LocationUnknown {
-				c.Location = GoMod
-			}
-			return true
+		if !strings.HasPrefix(c.RemoteSrcPath, prefix+"/") {
+			continue
 		}
+		c.RelSrcPath = c.RemoteSrcPath[len(prefix)+1:]
+		c.LocalSrcPath = c.RemoteSrcPath
+		if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
+			c.ImportPath = pkg + "/" + c.RelSrcPath[:i]
+		} else {
+			c.ImportPath = pkg
+		}
+		if c.Location == LocationUnknown {
+			c.Location = GoMod
+		}
+		return true
 	}
 	// Maybe the path is just absolute and exists?
 	return false
@@ -581,15 +568,17 @@ func (s *Stack) less(r *Stack) bool {
 	rLoc := [lastLocation]int{}
 	lMain := 0
 	rMain := 0
-	for _, c := range s.Calls {
+	for i := range s.Calls {
+		c := &s.Calls[i]
 		lLoc[c.Location]++
 		if c.Func.IsPkgMain {
 			lMain++
 		}
 	}
-	for _, s := range r.Calls {
-		rLoc[s.Location]++
-		if s.Func.IsPkgMain {
+	for i := range r.Calls {
+		c := &r.Calls[i]
+		rLoc[c.Location]++
+		if c.Func.IsPkgMain {
 			rMain++
 		}
 	}
@@ -704,6 +693,20 @@ type Signature struct {
 	_ struct{}
 }
 
+// SleepString returns a string "N-M minutes" if the goroutine(s) slept for a
+// long time.
+//
+// Returns an empty string otherwise.
+func (s *Signature) SleepString() string {
+	if s.SleepMax == 0 {
+		return ""
+	}
+	if s.SleepMin != s.SleepMax {
+		return fmt.Sprintf("%d~%d minutes", s.SleepMin, s.SleepMax)
+	}
+	return fmt.Sprintf("%d minutes", s.SleepMax)
+}
+
 // equal returns true only if both signatures are exactly equal.
 func (s *Signature) equal(r *Signature) bool {
 	if s.State != r.State || !s.CreatedBy.equal(&r.CreatedBy) || s.Locked != r.Locked || s.SleepMin != r.SleepMin || s.SleepMax != r.SleepMax {
@@ -816,8 +819,8 @@ func nameArguments(goroutines []*Goroutine) {
 	}
 	for i, g := range goroutines {
 		primary = i == 0
-		for _, c := range g.Stack.Calls {
-			c.Args.walk(visit)
+		for i := range g.Stack.Calls {
+			g.Stack.Calls[i].Args.walk(visit)
 		}
 		// CreatedBy.Args is never set.
 	}

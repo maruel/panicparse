@@ -361,7 +361,7 @@ func BenchmarkAggregate(b *testing.B) {
 	if s == nil {
 		b.Fatal("missing context")
 	}
-	if string(suffix) != "" {
+	if len(suffix) != 0 {
 		b.Fatalf("unexpected suffix: %q", string(suffix))
 	}
 	b.ResetTimer()
@@ -375,7 +375,6 @@ func BenchmarkAggregate(b *testing.B) {
 
 func compareBuckets(t *testing.T, want, got []*Bucket) {
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
 		t.Fatalf("Bucket mismatch (-want +got):\n%s", diff)
 	}
 }

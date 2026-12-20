@@ -129,6 +129,37 @@ var (
 	panicOutputs     map[string][]byte
 )
 
+var errNoRace = errors.New("platform does not support -race")
+
+// Compile compiles sources into an executable.
+func Compile(in, exe, cwd string, disableInlining, race bool) error {
+	// Disable optimization (-N) and inlining (-l) otherwise the inlining varies
+	// between local execution and remote execution. This can be observed as
+	// Elided being true without any argument.
+	args := []string{"build", "-o", exe}
+	if disableInlining {
+		args = append(args, "-gcflags", "-N -l")
+	}
+	if race {
+		args = append(args, "-race")
+	}
+	// The helper API has no caller context and waits for compilation.
+	c := exec.Command("go", append(args, in)...) //nolint:noctx // Synchronous fixture helper.
+	c.Dir = cwd
+	if out, err := c.CombinedOutput(); err != nil {
+		if race {
+			s := string(out)
+			const e1 = "go test: -race is only supported on "
+			const e2 = "go build: -race is only supported on "
+			if strings.HasPrefix(s, e1) || strings.HasPrefix(s, e2) {
+				return errNoRace
+			}
+		}
+		return fmt.Errorf("compile failure: %w\n%s", err, out)
+	}
+	return nil
+}
+
 // build builds to a temporary file and returns the path to it.
 func build(tool string, race bool) string {
 	s := "panicparse*"
@@ -154,44 +185,11 @@ func build(tool string, race bool) string {
 	return p
 }
 
-var errNoRace = errors.New("platform does not support -race")
-
-// Compile compiles sources into an executable.
-func Compile(in, exe, cwd string, disableInlining, race bool) error {
-	// Disable optimization (-N) and inlining (-l) otherwise the inlining varies
-	// between local execution and remote execution. This can be observed as
-	// Elided being true without any argument.
-	args := []string{"build", "-o", exe}
-	if disableInlining {
-		args = append(args, "-gcflags", "-N -l")
-	}
-	if race {
-		args = append(args, "-race")
-	}
-	/* #nosec G204 */
-	// The helper API has no caller context and waits for compilation.
-	c := exec.Command("go", append(args, in)...) //nolint:noctx // Synchronous fixture helper.
-	c.Dir = cwd
-	if out, err := c.CombinedOutput(); err != nil {
-		if race {
-			s := string(out)
-			const e1 = "go test: -race is only supported on "
-			const e2 = "go build: -race is only supported on "
-			if strings.HasPrefix(s, e1) || strings.HasPrefix(s, e2) {
-				return errNoRace
-			}
-		}
-		return fmt.Errorf("compile failure: %w\n%s", err, out)
-	}
-	return nil
-}
-
 // execRun runs a command and returns the combined output.
 //
 // It ignores the exit code, since it's meant to run panic, which crashes by
 // design.
 func execRun(cmd ...string) []byte {
-	/* #nosec G204 */
 	// The helper API has no caller context and waits for the fixture.
 	c := exec.Command(cmd[0], cmd[1:]...) //nolint:noctx // Synchronous fixture helper.
 	c.Env = append(os.Environ(), "GOTRACEBACK=all")

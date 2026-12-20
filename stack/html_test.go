@@ -24,51 +24,55 @@ import (
 	"github.com/maruel/panicparse/v2/internal/internaltest"
 )
 
-func TestAggregated_ToHTML_2Buckets(t *testing.T) {
+func TestAggregated(t *testing.T) {
 	t.Parallel()
-	buf := bytes.Buffer{}
-	if err := getBuckets().ToHTML(&buf, ""); err != nil {
-		t.Fatal(err)
-	}
-	// We expect this to be fairly static across Go versions. We want to know if
-	// it changes significantly, thus assert the approximate size. This is being
-	// tested on travis.
-	if l := buf.Len(); l < 4000 || l > 10000 {
-		t.Fatalf("unexpected length %d", l)
-	}
-}
-
-func TestAggregated_ToHTML_1Bucket(t *testing.T) {
-	t.Parallel()
-	// Exercise a condition when there's only one bucket.
-	buf := bytes.Buffer{}
-	a := getBuckets()
-	a.Buckets = a.Buckets[:1]
-	if err := a.ToHTML(&buf, ""); err != nil {
-		t.Fatal(err)
-	}
-	// We expect this to be fairly static across Go versions. We want to know if
-	// it changes significantly, thus assert the approximate size. This is being
-	// tested on travis.
-	if l := buf.Len(); l < 4000 || l > 10000 {
-		t.Fatalf("unexpected length %d", l)
-	}
-	if strings.Contains(buf.String(), "foo-bar") {
-		t.Fatal("unexpected")
-	}
-}
-
-func TestAggregated_ToHTML_1Bucket_Footer(t *testing.T) {
-	t.Parallel()
-	buf := bytes.Buffer{}
-	a := getBuckets()
-	a.Buckets = a.Buckets[:1]
-	if err := a.ToHTML(&buf, "foo-bar"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(buf.String(), "foo-bar") {
-		t.Fatal("expected")
-	}
+	t.Run("ToHTML", func(t *testing.T) {
+		t.Parallel()
+		t.Run("2 buckets", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getBuckets().ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			// We expect this to be fairly static across Go versions. We want to know if
+			// it changes significantly, thus assert the approximate size. This is being
+			// tested on travis.
+			if l := buf.Len(); l < 4000 || l > 10000 {
+				t.Fatalf("unexpected length %d", l)
+			}
+		})
+		t.Run("1 bucket", func(t *testing.T) {
+			t.Parallel()
+			// Exercise a condition when there's only one bucket.
+			buf := bytes.Buffer{}
+			a := getBuckets()
+			a.Buckets = a.Buckets[:1]
+			if err := a.ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			// We expect this to be fairly static across Go versions. We want to know if
+			// it changes significantly, thus assert the approximate size. This is being
+			// tested on travis.
+			if l := buf.Len(); l < 4000 || l > 10000 {
+				t.Fatalf("unexpected length %d", l)
+			}
+			if strings.Contains(buf.String(), "foo-bar") {
+				t.Fatal("unexpected")
+			}
+		})
+		t.Run("footer", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			a := getBuckets()
+			a.Buckets = a.Buckets[:1]
+			if err := a.ToHTML(&buf, "foo-bar"); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(buf.String(), "foo-bar") {
+				t.Fatal("expected")
+			}
+		})
+	})
 }
 
 func TestGenerate(t *testing.T) {
@@ -106,8 +110,8 @@ func TestGetSrcBranchURL(t *testing.T) {
 				Args{},
 				goroot+"/src/net/http/server.go",
 				2933),
-			template.URL("https://github.com/golang/go/blob/" + ver + "/src/net/http/server.go#L2933"),
-			template.URL(ver),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/net/http/server.go#L2933"), //nolint:gosec // Built from the local toolchain version.
+			template.URL(ver), //nolint:gosec // Built from the local toolchain version.
 			"https://golang.org/pkg/net/http#Server.Serve",
 			Stdlib,
 		},
@@ -189,18 +193,18 @@ func TestGetSrcBranchURL(t *testing.T) {
 	for i, line := range data {
 		t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
 			t.Parallel()
-			url, branch := getSrcBranchURL(&line.c)
-			if url != line.url {
-				t.Errorf("%q != %q", url, line.url)
+			link, branch := getSrcBranchURL(&line.c)
+			if link != line.url {
+				t.Errorf("%q != %q", link, line.url)
 			}
 			if branch != line.branch {
 				t.Errorf("%q != %q", branch, line.branch)
 			}
-			if url := srcURL(&line.c); url != line.url {
-				t.Errorf("%q != %q", url, line.url)
+			if link := srcURL(&line.c); link != line.url {
+				t.Errorf("%q != %q", link, line.url)
 			}
-			if url := pkgURL(&line.c); url != line.pkgURL {
-				t.Errorf("%q != %q", url, line.pkgURL)
+			if link := pkgURL(&line.c); link != line.pkgURL {
+				t.Errorf("%q != %q", link, line.pkgURL)
 			}
 			if line.c.Location != line.loc {
 				t.Errorf("%s != %s", line.loc, line.c.Location)
@@ -242,46 +246,51 @@ func TestSymbol(t *testing.T) {
 	}
 }
 
-func TestSnapshot_ToHTML(t *testing.T) {
+func TestSnapshot(t *testing.T) {
 	t.Parallel()
-	data := internaltest.PanicOutputs()["race"]
-	if data == nil {
-		t.Skip("-race is unsupported on this platform")
-	}
-	s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Goroutines == nil {
-		t.Fatal("missing context")
-	}
-	if s.Goroutines[0].RaceAddr == 0 {
-		t.Fatal("expected a race")
-	}
-	if !s.IsRace() {
-		t.Fatal("expected a race")
-	}
-	if err := s.ToHTML(io.Discard, ""); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("ToHTML", func(t *testing.T) {
+		t.Parallel()
+		data := internaltest.PanicOutputs()["race"]
+		if data == nil {
+			t.Skip("-race is unsupported on this platform")
+		}
+		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Goroutines == nil {
+			t.Fatal("missing context")
+		}
+		if s.Goroutines[0].RaceAddr == 0 {
+			t.Fatal("expected a race")
+		}
+		if !s.IsRace() {
+			t.Fatal("expected a race")
+		}
+		if err := s.ToHTML(io.Discard, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
-func BenchmarkAggregated_ToHTML(b *testing.B) {
-	b.ReportAllocs()
-	s, _, err := ScanSnapshot(bytes.NewReader(internaltest.StaticPanicwebOutput()), io.Discard, DefaultOpts())
-	if !errors.Is(err, io.EOF) {
-		b.Fatal(err)
-	}
-	if s == nil {
-		b.Fatal("missing context")
-	}
-	a := s.Aggregate(AnyPointer)
-	b.ResetTimer()
-	for range b.N {
-		if err := a.ToHTML(io.Discard, ""); err != nil {
+func BenchmarkAggregated(b *testing.B) {
+	b.Run("ToHTML", func(b *testing.B) {
+		b.ReportAllocs()
+		s, _, err := ScanSnapshot(bytes.NewReader(internaltest.StaticPanicwebOutput()), io.Discard, DefaultOpts())
+		if !errors.Is(err, io.EOF) {
 			b.Fatal(err)
 		}
-	}
+		if s == nil {
+			b.Fatal("missing context")
+		}
+		a := s.Aggregate(AnyPointer)
+		b.ResetTimer()
+		for range b.N {
+			if err := a.ToHTML(io.Discard, ""); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 //

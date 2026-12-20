@@ -75,8 +75,8 @@ func TestSnapshotHandler_LargeMemory(t *testing.T) {
 	// This is tricky since this is dependent on many factors out of our control.
 	// Do this by starting a lot of callbacks with a lot of arguments.
 	wg := sync.WaitGroup{}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
 	a := 0
 	alive := make(chan struct{})
 	// Assuming >400 bytes per goroutine, 2500 parallel goroutines is enough to
@@ -130,7 +130,7 @@ func BenchmarkSnapshotHandle(b *testing.B) {
 	}
 }
 
-//nolint:revive,unparam // Arguments intentionally enlarge the captured stack frame.
+//nolint:unparam // Arguments intentionally enlarge the captured stack frame.
 func dummy(ctx context.Context, a1, a2, a3, a4, a5, a6, a7, a8, a9 *int) {
 	<-ctx.Done()
 }

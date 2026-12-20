@@ -2,26 +2,25 @@
 # Use of this source code is governed under the Apache License, Version 2.0
 # that can be found in the LICENSE file.
 
-# Go formatting and static analysis configuration.
-
+# Static analysis and formatting rules for the Go code.
 version: "2"
 run:
-  timeout: 5m
+  allow-parallel-runners: true
+  tests: true
 linters:
-  default: none
   enable:
     - asasalint
     - asciicheck
     - bidichk
     - bodyclose
     - canonicalheader
+    - commentcheck
     - contextcheck
     - copyloopvar
     - dupl
     - dupword
     - durationcheck
     - embeddedstructfieldcheck
-    - errcheck
     - errchkjson
     - errname
     - errorlint
@@ -39,16 +38,16 @@ linters:
     - goprintffuncname
     - gosec
     - gosmopolitan
-    - govet
     - grouper
+    - idiomcheck
     - iface
     - importas
     - inamedparam
-    - ineffassign
     - intrange
     - iotamixing
     - loggercheck
     - makezero
+    - methodfilecheck
     - mirror
     - modernize
     - musttag
@@ -68,15 +67,48 @@ linters:
     - revive
     - sloglint
     - sqlclosecheck
-    - staticcheck
     - tparallel
     - unconvert
     - unparam
-    - unused
     - usestdlibvars
     - usetesting
     - wastedassign
     - whitespace
+  settings:
+    custom:
+      commentcheck:
+        type: module
+        description: Exported declarations need doc comments starting with their name; doc comments must attach to their declaration.
+        settings: {}
+      idiomcheck:
+        type: module
+        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants, test logs and t.Fatal off the test goroutine.
+        settings: {}
+      methodfilecheck:
+        type: module
+        description: Methods must be declared in the same file as their receiver type, in one contiguous block.
+        settings: {}
+    exhaustive:
+      default-signifies-exhaustive: true
+    funcorder:
+      function: true
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+    gosec:
+      excludes:
+        # exec.Command runs no shell, and G204 flags every non-constant argument.
+        # G702 still tracks tainted input into commands.
+        - G204
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: exported
+          disabled: false
   exclusions:
     rules:
       # This fixture deliberately exercises Unicode names.
@@ -85,25 +117,18 @@ linters:
       # These standalone examples intentionally omit error handling and context plumbing,
       # and include fixed source line numbers in their expected stack output.
       - path: ^stack/example_test\.go$
-        linters: [errcheck, errorlint, gocritic, noctx, revive, whitespace]
+        linters: [errcheck, errorlint, gocritic, gosec, noctx, revive, whitespace]
+      # These examples show the shortest way to serve the handler.
+      - path: ^stack/webstack/example_test\.go$
+        linters: [gosec]
       # Repeated identifiers are valid source in the parser regression fixture.
       - path: ^stack/source_test\.go$
         text: Duplicate words \(z,\)
         linters: [dupword]
-      # The standalone gosec CI command scanned production sources only.
-      - path: _test\.go$
-        linters: [gosec]
-  settings:
-    staticcheck:
-      checks: ["all", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-QF*"]
-    govet:
-      enable:
-        - shadow
-      disable:
-        - unsafeptr
 formatters:
-  exclusions:
-    generated: lax
   enable:
     - gofmt
     - goimports
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

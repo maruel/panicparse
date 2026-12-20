@@ -63,129 +63,8 @@ var defaultPalette = Palette{
 	Arguments:                   resetFG,
 }
 
-func writeBucketsToConsole(out io.Writer, p *Palette, a *stack.Aggregated, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
-	if needsEnv {
-		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
-	}
-	srcLen, pkgLen := calcBucketsLengths(a, pf)
-	multi := len(a.Buckets) > 1
-	for _, e := range a.Buckets {
-		header := p.BucketHeader(e, pf, multi)
-		if filter != nil && filter.MatchString(header) {
-			continue
-		}
-		if match != nil && !match.MatchString(header) {
-			continue
-		}
-		_, _ = io.WriteString(out, header)
-		_, _ = io.WriteString(out, p.StackLines(&e.Signature, srcLen, pkgLen, pf))
-		_, _ = io.WriteString(out, "\n")
-	}
-	return nil
-}
-
-func writeGoroutinesToConsole(out io.Writer, p *Palette, s *stack.Snapshot, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
-	if needsEnv {
-		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
-	}
-	srcLen, pkgLen := calcGoroutinesLengths(s, pf)
-	multi := len(s.Goroutines) > 1
-	for _, e := range s.Goroutines {
-		header := p.GoroutineHeader(e, pf, multi)
-		if filter != nil && filter.MatchString(header) {
-			continue
-		}
-		if match != nil && !match.MatchString(header) {
-			continue
-		}
-		_, _ = io.WriteString(out, header)
-		_, _ = io.WriteString(out, p.StackLines(&e.Signature, srcLen, pkgLen, pf))
-		_, _ = io.WriteString(out, "\n")
-	}
-	return nil
-}
-
 type toHTMLer interface {
 	ToHTML(w io.Writer, header template.HTML) error
-}
-
-func toHTML(h toHTMLer, p string, needsEnv bool) error {
-	/* #nosec G304 */
-	f, err := os.Create(p)
-	if err != nil {
-		return err
-	}
-	var footer template.HTML
-	if needsEnv {
-		footer = "To see all goroutines, visit <a href=https://github.com/maruel/panicparse#gotraceback>github.com/maruel/panicparse</a>"
-	}
-	err = h.ToHTML(f, footer)
-	if err2 := f.Close(); err == nil {
-		err = err2
-	}
-	return err
-}
-
-func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, html string, filter, match *regexp.Regexp, c *stack.Snapshot, _ bool) error {
-	log.Printf("GOROOT=%s", c.RemoteGOROOT)
-	log.Printf("GOPATH=%s", c.RemoteGOPATHs)
-	needsEnv := len(c.Goroutines) == 1 && showBanner()
-	// Bucketing should only be done if no data race was detected.
-	if !c.IsRace() {
-		a := c.Aggregate(s)
-		if html == "" {
-			return writeBucketsToConsole(out, p, a, pf, needsEnv, filter, match)
-		}
-		return toHTML(a, html, needsEnv)
-	}
-	// It's a data race.
-	if html == "" {
-		return writeGoroutinesToConsole(out, p, c, pf, needsEnv, filter, match)
-	}
-	return toHTML(c, html, needsEnv)
-}
-
-// process copies stdin to stdout and processes any "panic: " line found.
-//
-// If html is used, a stack trace is written to this file instead.
-func process(in io.Reader, out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, parse, rebase bool, html string, filter, match *regexp.Regexp) error {
-	opts := stack.DefaultOpts()
-	if !rebase {
-		opts.GuessPaths = false
-		opts.AnalyzeSources = false
-	}
-	if !parse {
-		opts.AnalyzeSources = false
-	}
-	for first := true; ; first = false {
-		c, suffix, err := stack.ScanSnapshot(in, out, opts)
-		if c != nil {
-			// Process it even if an error occurred.
-			if err1 := processInner(out, p, s, pf, html, filter, match, c, first); err == nil {
-				err = err1
-			}
-		}
-		if err == nil {
-			// This means the whole buffer was not read, loop again.
-			in = io.MultiReader(bytes.NewReader(suffix), in)
-			continue
-		}
-		if len(suffix) != 0 {
-			if _, err1 := out.Write(suffix); err == nil {
-				err = err1
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		// Parts of the input will be lost.
-		return err
-	}
-}
-
-func showBanner() bool {
-	gtb := os.Getenv("GOTRACEBACK")
-	return gtb == "" || gtb == "single"
 }
 
 // Main is implemented here so both 'pp' and 'panicparse' executables can be
@@ -317,4 +196,125 @@ func Main() error {
 		*rebase = true
 	}
 	return process(in, out, p, s, pf, *parse, *rebase, *html, filter, match)
+}
+
+func writeBucketsToConsole(out io.Writer, p *Palette, a *stack.Aggregated, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
+	if needsEnv {
+		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
+	}
+	srcLen, pkgLen := calcBucketsLengths(a, pf)
+	multi := len(a.Buckets) > 1
+	for _, e := range a.Buckets {
+		header := p.BucketHeader(e, pf, multi)
+		if filter != nil && filter.MatchString(header) {
+			continue
+		}
+		if match != nil && !match.MatchString(header) {
+			continue
+		}
+		_, _ = io.WriteString(out, header)
+		_, _ = io.WriteString(out, p.StackLines(&e.Signature, srcLen, pkgLen, pf))
+		_, _ = io.WriteString(out, "\n")
+	}
+	return nil
+}
+
+func writeGoroutinesToConsole(out io.Writer, p *Palette, s *stack.Snapshot, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
+	if needsEnv {
+		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
+	}
+	srcLen, pkgLen := calcGoroutinesLengths(s, pf)
+	multi := len(s.Goroutines) > 1
+	for _, e := range s.Goroutines {
+		header := p.GoroutineHeader(e, pf, multi)
+		if filter != nil && filter.MatchString(header) {
+			continue
+		}
+		if match != nil && !match.MatchString(header) {
+			continue
+		}
+		_, _ = io.WriteString(out, header)
+		_, _ = io.WriteString(out, p.StackLines(&e.Signature, srcLen, pkgLen, pf))
+		_, _ = io.WriteString(out, "\n")
+	}
+	return nil
+}
+
+func toHTML(h toHTMLer, p string, needsEnv bool) error {
+	/* #nosec G304 */
+	f, err := os.Create(p)
+	if err != nil {
+		return err
+	}
+	var footer template.HTML
+	if needsEnv {
+		footer = "To see all goroutines, visit <a href=https://github.com/maruel/panicparse#gotraceback>github.com/maruel/panicparse</a>"
+	}
+	err = h.ToHTML(f, footer)
+	if err2 := f.Close(); err == nil {
+		err = err2
+	}
+	return err
+}
+
+func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, html string, filter, match *regexp.Regexp, c *stack.Snapshot, _ bool) error {
+	log.Printf("GOROOT=%s", c.RemoteGOROOT)
+	log.Printf("GOPATH=%s", c.RemoteGOPATHs)
+	needsEnv := len(c.Goroutines) == 1 && showBanner()
+	// Bucketing should only be done if no data race was detected.
+	if !c.IsRace() {
+		a := c.Aggregate(s)
+		if html == "" {
+			return writeBucketsToConsole(out, p, a, pf, needsEnv, filter, match)
+		}
+		return toHTML(a, html, needsEnv)
+	}
+	// It's a data race.
+	if html == "" {
+		return writeGoroutinesToConsole(out, p, c, pf, needsEnv, filter, match)
+	}
+	return toHTML(c, html, needsEnv)
+}
+
+// process copies stdin to stdout and processes any "panic: " line found.
+//
+// If html is used, a stack trace is written to this file instead.
+func process(in io.Reader, out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, parse, rebase bool, html string, filter, match *regexp.Regexp) error {
+	opts := stack.DefaultOpts()
+	if !rebase {
+		opts.GuessPaths = false
+		opts.AnalyzeSources = false
+	}
+	if !parse {
+		opts.AnalyzeSources = false
+	}
+	for first := true; ; first = false {
+		c, suffix, err := stack.ScanSnapshot(in, out, opts)
+		if c != nil {
+			// Process it even if an error occurred.
+			if err1 := processInner(out, p, s, pf, html, filter, match, c, first); err == nil {
+				err = err1
+			}
+		}
+		if err == nil {
+			// This means the whole buffer was not read, loop again.
+			in = io.MultiReader(bytes.NewReader(suffix), in)
+			continue
+		}
+		if len(suffix) != 0 {
+			if _, err1 := out.Write(suffix); err == nil {
+				err = err1
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		// Parts of the input will be lost.
+		return err
+	}
+}
+
+func showBanner() bool {
+	gtb := os.Getenv("GOTRACEBACK")
+	return gtb == "" || gtb == "single"
 }

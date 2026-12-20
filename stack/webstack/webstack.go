@@ -2,7 +2,7 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
-// Package webstack provides a http.HandlerFunc that serves a snapshot similar
+// Package webstack provides a [http.HandlerFunc] that serves a snapshot similar
 // to net/http/pprof.Index().
 //
 // Contrary to net/http/pprof, the handler is not automatically registered.
@@ -19,7 +19,7 @@ import (
 	"github.com/maruel/panicparse/v2/stack"
 )
 
-// SnapshotHandler implements http.HandlerFunc to returns a panicparse HTML
+// SnapshotHandler implements [http.HandlerFunc] to returns a panicparse HTML
 // format for a snapshot of the current goroutines.
 //
 // For best results, compile the executable with optimization (-N) and inlining
@@ -42,7 +42,7 @@ import (
 // generate a snapshot. In practice at least the double of this is used.
 // Minimum is 1048576.
 //
-// similarity: (default: "anypointer") Can be one of stack.Similarity value in
+// similarity: (default: "anypointer") Can be one of [stack.Similarity] value in
 // lowercase: "exactflags", "exactlines", "anypointer" or "anyvalue".
 func SnapshotHandler(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {

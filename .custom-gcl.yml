@@ -1,0 +1,13 @@
+# Copyright 2026 Marc-Antoine Ruel. All rights reserved.
+# Use of this source code is governed under the Apache License, Version 2.0
+# that can be found in the LICENSE file.
+
+# Build the golangci-lint binary with the shared project linters.
+version: "2"
+plugins:
+  - module: github.com/maruel/commentcheck
+    version: v0.1.6
+  - module: github.com/maruel/idiomcheck
+    version: v0.1.4
+  - module: github.com/maruel/methodfilecheck
+    version: v0.1.4

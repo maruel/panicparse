@@ -33,13 +33,13 @@ type cacheAST struct {
 // It modifies the routine.
 func (c *cacheAST) augmentGoroutine(g *Goroutine) error {
 	var err error
-	for i, call := range g.Stack.Calls {
+	for i := range g.Stack.Calls {
+		call := &g.Stack.Calls[i]
 		// Only load the AST if there's an argument to process.
 		if len(call.Args.Values) == 0 {
 			continue
 		}
-		if err1 := c.loadFile(g.Stack.Calls[i].LocalSrcPath); err1 != nil {
-			// log.Printf("%s", err)
+		if err1 := c.loadFile(call.LocalSrcPath); err1 != nil {
 			err = err1
 		}
 		if p := c.parsed[call.LocalSrcPath]; p != nil {
@@ -49,7 +49,7 @@ func (c *cacheAST) augmentGoroutine(g *Goroutine) error {
 				continue
 			}
 			if f != nil {
-				augmentCall(&g.Stack.Calls[i], f)
+				augmentCall(call, f)
 			}
 		}
 	}
@@ -146,7 +146,6 @@ func (p *parsedFile) getFuncAST(_ string, l int) (d *ast.FuncDecl, err error) {
 			// be edge cases, like:
 			//   a = A{Foo(), Bar()}
 			d = lastFunc
-			// p.processNode(call, n)
 			return false
 		} else if f, ok := n.(*ast.FuncDecl); ok {
 			lastFunc = f
@@ -268,7 +267,7 @@ func augmentCall(call *Call, f *ast.FuncDecl) {
 		if a == nil {
 			return "<nil>"
 		}
-		if len(a.Name) != 0 {
+		if a.Name != "" {
 			return a.Name
 		}
 		if a.IsOffsetTooLarge {

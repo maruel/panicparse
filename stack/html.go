@@ -20,29 +20,6 @@ import (
 	"time"
 )
 
-// ToHTML formats the aggregated buckets as HTML to the writer.
-//
-// Use footer to add custom HTML at the bottom of the page.
-func (a *Aggregated) ToHTML(w io.Writer, footer template.HTML) error {
-	data := map[string]any{
-		"Aggregated": a,
-		"Footer":     footer,
-		"Snapshot":   a.Snapshot,
-	}
-	return toHTML(w, data)
-}
-
-// ToHTML formats the snapshot as HTML to the writer.
-//
-// Use footer to add custom HTML at the bottom of the page.
-func (s *Snapshot) ToHTML(w io.Writer, footer template.HTML) error {
-	data := map[string]any{
-		"Footer":   footer,
-		"Snapshot": s,
-	}
-	return toHTML(w, data)
-}
-
 // Private stuff.
 
 func toHTML(w io.Writer, data map[string]any) error {
@@ -93,34 +70,34 @@ func pkgURL(c *Call) template.URL {
 	if ip == "" {
 		return ""
 	}
-	var url template.URL
+	var base template.URL
 	if c.Location == Stdlib {
 		// This always links to the latest release, past releases are not online.
 		// That's somewhat unfortunate.
-		url = "https://golang.org/pkg/"
+		base = "https://golang.org/pkg/"
 	} else {
 		// TODO(maruel): Leverage Location.
 		// Use pkg.go.dev when there's a version (go module) and godoc.org when
 		// there's none (implies branch master).
 		_, branch := getSrcBranchURL(c)
 		if branch == "master" || branch == "" {
-			url = "https://godoc.org/"
+			base = "https://godoc.org/"
 		} else {
-			url = "https://pkg.go.dev/"
+			base = "https://pkg.go.dev/"
 		}
 	}
 	if c.Func.IsExported {
-		return url + ip + template.URL("#") + symbol(&c.Func)
+		return base + ip + template.URL("#") + symbol(&c.Func)
 	}
-	return url + ip
+	return base + ip
 }
 
 // srcURL returns an URL to the sources.
 //
 // TODO(maruel): Support custom local godoc server as it serves files too.
 func srcURL(c *Call) template.URL {
-	url, _ := getSrcBranchURL(c)
-	return url
+	link, _ := getSrcBranchURL(c)
+	return link
 }
 
 func escape(s string) template.URL {
@@ -133,7 +110,7 @@ func escape(s string) template.URL {
 
 // getSrcBranchURL returns a link to the source on the web and the tag name for
 // the package version, if possible.
-func getSrcBranchURL(c *Call) (template.URL, template.URL) {
+func getSrcBranchURL(c *Call) (link, branch template.URL) {
 	tag := ""
 	if c.Location == Stdlib {
 		// TODO(maruel): This is not strictly speaking correct. The remote could be
@@ -160,9 +137,9 @@ func getSrcBranchURL(c *Call) (template.URL, template.URL) {
 		case "github.com":
 			if parts := strings.SplitN(rest, "/", 3); len(parts) == 3 {
 				p, srcTag, tag := splitTag(parts[1])
-				url := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s#L%d", escape(parts[0]), p, srcTag, escape(parts[2]), c.Line)
+				src := fmt.Sprintf("https://github.com/%s/%s/blob/%s/%s#L%d", escape(parts[0]), p, srcTag, escape(parts[2]), c.Line)
 				/* #nosec G203 */
-				return template.URL(url), tag
+				return template.URL(src), tag
 			}
 			log.Printf("problematic github.com URL: %q", rel)
 		case "golang.org":
@@ -173,9 +150,9 @@ func getSrcBranchURL(c *Call) (template.URL, template.URL) {
 				p, srcTag, tag := splitTag(parts[1])
 				// The source of truth is are actually go.googlesource.com, but
 				// github.com has nicer syntax highlighting.
-				url := fmt.Sprintf("https://github.com/golang/%s/blob/%s/%s#L%d", p, srcTag, escape(parts[2]), c.Line)
+				src := fmt.Sprintf("https://github.com/golang/%s/blob/%s/%s#L%d", p, srcTag, escape(parts[2]), c.Line)
 				/* #nosec G203 */
-				return template.URL(url), tag
+				return template.URL(src), tag
 			}
 			log.Printf("problematic golang.org URL: %q", rel)
 		default:
@@ -202,7 +179,7 @@ func getSrcBranchURL(c *Call) (template.URL, template.URL) {
 	return "", ""
 }
 
-func splitHost(s string) (string, string) {
+func splitHost(s string) (host, rest string) {
 	parts := strings.SplitN(s, "/", 2)
 	if len(parts) != 2 {
 		return parts[0], ""
@@ -213,7 +190,7 @@ func splitHost(s string) (string, string) {
 // "v0.0.0-20200223170610-d5e6a3e2c0ae".
 var reVersion = regexp.MustCompile(`v\d+\.\d+\.\d+\-\d+\-([a-f0-9]+)`)
 
-func splitTag(s string) (string, string, template.URL) {
+func splitTag(s string) (repo, srcTag string, tag template.URL) {
 	// Default to branch master for non-versioned dependencies. It's not
 	// optimal but it's better than nothing?
 	// TODO(maruel): Replace with HEAD.
@@ -223,13 +200,12 @@ func splitTag(s string) (string, string, template.URL) {
 		return s, "master", "master"
 	}
 	// We got a versioned go module.
-	tag := after
-	srcTag := tag
-	if m := reVersion.FindStringSubmatch(tag); len(m) != 0 {
+	srcTag = after
+	if m := reVersion.FindStringSubmatch(after); len(m) != 0 {
 		srcTag = m[1]
 	}
 	/* #nosec G203 */
-	return before, url.QueryEscape(srcTag), template.URL(url.QueryEscape(tag))
+	return before, url.QueryEscape(srcTag), template.URL(url.QueryEscape(after))
 }
 
 // symbol is the hashtag to use to refer to the symbol when looking at

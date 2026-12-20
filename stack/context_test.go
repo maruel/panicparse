@@ -1552,7 +1552,7 @@ func TestGoRun(t *testing.T) {
 
 	p := filepath.Join(root, "main.go")
 	content := "package main\nfunc main() { panic(42) }\n"
-	if err = os.WriteFile(p, []byte(content), 0600); err != nil {
+	if err = os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := exec.CommandContext(t.Context(), "go", "run", p)
@@ -1675,6 +1675,310 @@ func TestPanic(t *testing.T) {
 			}
 			compareString(t, "", string(suffix))
 		})
+	}
+}
+
+// TestPanicweb implements the parsing of panicweb output.
+//
+// panicweb is a separate binary from the rest of panic because importing the
+// "net" package causes a background thread to be started, which breaks "panic
+// asleep".
+func TestPanicweb(t *testing.T) {
+	t.Parallel()
+	if runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le" {
+		t.Skip("https://github.com/maruel/panicparse/issues/66")
+	}
+	prefix := bytes.Buffer{}
+	s, suffix, err := ScanSnapshot(bytes.NewReader(internaltest.PanicwebOutput()), &prefix, defaultOpts())
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if s == nil {
+		t.Fatal("snapshot is nil")
+	}
+	compareString(t, "panic: Here's a snapshot of a normal web server.\n\n", prefix.String())
+	compareString(t, "", string(suffix))
+	if s.RemoteGOROOT != "" {
+		t.Fatalf("unexpected RemoteGOROOT: %q", s.RemoteGOROOT)
+	}
+	if !s.guessPaths() {
+		t.Error("expected success")
+	}
+	if s.RemoteGOROOT != strings.ReplaceAll(build.Default.GOROOT, "\\", "/") {
+		t.Fatalf("RemoteGOROOT mismatch; want:%q got:%q", build.Default.GOROOT, s.RemoteGOROOT)
+	}
+	if got := len(s.Goroutines); got < 30 {
+		t.Fatalf("unexpected Goroutines; want at least 30, got %d", got)
+	}
+	// The goal here is not to find the exact match since it'll change across
+	// OSes and Go versions, but to find some of the expected signatures.
+	pwebDir := pathJoin(getPanicParseDir(t), "cmd", "panicweb")
+	// Reduce the goroutines and categorize the signatures.
+	buckets := s.Aggregate(AnyPointer).Buckets
+	types := make([]panicwebSignatureType, 0, len(buckets))
+	for _, b := range buckets {
+		types = append(types, identifyPanicwebSignature(t, b, pwebDir))
+	}
+	// Count the expected types.
+	if v := pstCount(types, pstUnknown); v != 0 {
+		t.Fatalf("found %d unknown signatures", v)
+	}
+	if v := pstCount(types, pstMain); v != 1 {
+		t.Fatalf("found %d pstMain signatures", v)
+	}
+	if v := pstCount(types, pstURL1handler); v != 1 && v != 2 {
+		t.Fatalf("found %d URL1Handler signatures", v)
+	}
+	if v := pstCount(types, pstURL2handler); v != 1 && v != 2 {
+		t.Fatalf("found %d URL2Handler signatures", v)
+	}
+	if v := pstCount(types, pstClient); v == 0 {
+		t.Fatalf("found %d client signatures", v)
+	}
+	if v := pstCount(types, pstServe); v != 1 {
+		t.Fatalf("found %d serve signatures", v)
+	}
+	if v := pstCount(types, pstColorable); v != 1 {
+		t.Fatalf("found %d colorable signatures", v)
+	}
+	if v := pstCount(types, pstStdlib); v < 3 {
+		t.Fatalf("found %d stdlib signatures", v)
+	}
+}
+
+func TestIsGomodule(t *testing.T) {
+	t.Parallel()
+	pwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Our internal functions work with '/' as path separator.
+	parts := splitPath(strings.ReplaceAll(pwd, "\\", "/"))
+	gmc := gomodCache{}
+	root, importPath := gmc.isGoModule(parts)
+	if want := strings.Join(parts[:len(parts)-1], "/"); want != root {
+		t.Errorf("want: %q, got: %q", want, root)
+	}
+	if want := "github.com/maruel/panicparse/v2"; want != importPath {
+		t.Errorf("want: %q, got: %q", want, importPath)
+	}
+	got := reModule.FindStringSubmatch("foo\r\nmodule bar\r\nbaz")
+	if diff := cmp.Diff([]string{"module bar\r", "bar"}, got); diff != "" {
+		t.Fatalf("-want, +got:\n%s", diff)
+	}
+}
+
+func TestAtou(t *testing.T) {
+	t.Parallel()
+	if i, b := atou([]byte("a")); i != 0 || b {
+		t.Error("oops")
+	}
+}
+
+func TestTrimLeftSpace(t *testing.T) {
+	t.Parallel()
+	if trimLeftSpace(nil) != nil {
+		t.Error("oops")
+	}
+}
+
+func TestTrimCurlyBrackets(t *testing.T) {
+	t.Parallel()
+	data := []struct {
+		input                  []byte
+		want                   []byte
+		wantOpened, wantClosed int
+	}{
+		{nil, nil, 0, 0},
+		{[]byte(""), []byte(""), 0, 0},
+		{[]byte("a"), []byte("a"), 0, 0},
+		{[]byte("{a"), []byte("a"), 1, 0},
+		{[]byte("{{a"), []byte("a"), 2, 0},
+		{[]byte("{{a}}"), []byte("a"), 2, 2},
+		{[]byte("{a}}"), []byte("a"), 1, 2},
+		{[]byte("a}}"), []byte("a"), 0, 2},
+		{[]byte("{}"), []byte(""), 1, 1},
+		{[]byte("{{}}"), []byte(""), 2, 2},
+		// Not expected in practice.
+		{[]byte("}{"), []byte("}{"), 0, 0},
+		{[]byte("{{}}a{{}}"), []byte("}}a{{"), 2, 2},
+	}
+	for i, line := range data {
+		t.Run(fmt.Sprintf("%d-%s", i, line.input), func(t *testing.T) {
+			t.Parallel()
+			gotOpened, got, gotClosed := trimCurlyBrackets(line.input)
+			if !bytes.Equal(line.want, got) {
+				t.Errorf("want %s, got %s", line.want, got)
+			}
+			equiv := bytes.TrimRight(bytes.TrimLeft(line.input, "{"), "}")
+			if !bytes.Equal(line.want, equiv) {
+				t.Errorf("want %s, got %s", line.want, got)
+			}
+			if line.wantOpened != gotOpened {
+				t.Errorf("want %d opening curly brackets, got %d", line.wantOpened, gotOpened)
+			}
+			if line.wantClosed != gotClosed {
+				t.Errorf("want %d closing curly brackets, got %d", line.wantClosed, gotClosed)
+			}
+		})
+	}
+}
+
+func BenchmarkScanSnapshot_Guess(b *testing.B) {
+	b.ReportAllocs()
+	data := internaltest.StaticPanicwebOutput()
+	opts := defaultOpts()
+	b.ResetTimer()
+	for range b.N {
+		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
+		if !errors.Is(err, io.EOF) {
+			b.Fatal(err)
+		}
+		if s == nil {
+			b.Fatal("missing context")
+		}
+	}
+}
+
+func BenchmarkScanSnapshot_NoGuess(b *testing.B) {
+	b.ReportAllocs()
+	data := internaltest.StaticPanicwebOutput()
+	opts := defaultOpts()
+	b.ResetTimer()
+	for range b.N {
+		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
+		if !errors.Is(err, io.EOF) {
+			b.Fatal(err)
+		}
+		if s == nil {
+			b.Fatal("missing context")
+		}
+	}
+}
+
+func BenchmarkScanSnapshot_Passthru(b *testing.B) {
+	b.ReportAllocs()
+	buf := make([]byte, b.N)
+	for i := range buf {
+		buf[i] = 'i'
+		if i%16 == 0 {
+			buf[i] = '\n'
+		}
+	}
+	prefix := bytes.Buffer{}
+	prefix.Grow(len(buf))
+	r := bytes.NewReader(buf)
+	opts := defaultOpts()
+	b.ResetTimer()
+	s, suffix, err := ScanSnapshot(r, &prefix, opts)
+	if !errors.Is(err, io.EOF) {
+		b.Fatal(err)
+	}
+	if s != nil {
+		b.Fatalf("unexpected %v", s)
+	}
+	b.StopTimer()
+	if !bytes.Equal(prefix.Bytes(), buf) {
+		b.Fatal("unexpected prefix")
+	}
+	if len(suffix) != 0 {
+		b.Fatal("unexpected suffix")
+	}
+}
+
+//
+
+type panicwebSignatureType int
+
+const (
+	pstUnknown panicwebSignatureType = iota
+	pstMain
+	pstURL1handler
+	pstURL2handler
+	pstClient
+	pstServe
+	pstColorable
+	pstStdlib
+)
+
+//
+
+// TestScanSnapshotToolchainRoots keeps standard-library files separate from cached modules.
+func TestScanSnapshotToolchainRoots(t *testing.T) {
+	t.Parallel()
+	packages := []struct{ pkg, file, fn string }{
+		{"runtime", "proc.go", "gopark"},
+		{"net/http", "server.go", "(*Server).Serve"},
+	}
+	roots := []string{
+		"/remote/go",
+		"/remote/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.linux-amd64",
+		"C:/Go",
+		"C:/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.windows-amd64",
+	}
+	for _, line := range packages {
+		for _, remoteRoot := range roots {
+			for _, prefix := range []string{"", "src/", "src/vendor/", "vendor/"} {
+				for _, stdlib := range []bool{false, true} {
+					for _, withModule := range []bool{false, true} {
+						if !withModule && (!stdlib || prefix != "") {
+							continue
+						}
+						t.Run(fmt.Sprintf("%s/%s/%s/stdlib=%t/module=%t", line.pkg, remoteRoot, prefix, stdlib, withModule), func(t *testing.T) {
+							t.Parallel()
+							root := filepath.ToSlash(t.TempDir())
+							gopath := pathJoin(root, "gopath")
+							goroot := pathJoin(root, "go")
+							module := pathJoin(gopath, "pkg/mod/example.com/library@v1.0.0")
+							modulePkg := prefix + line.pkg
+							createTree(t, root, map[string]string{
+								"go/src/" + line.pkg + "/" + line.file:                                     "package p",
+								"gopath/pkg/mod/example.com/library@v1.0.0/" + modulePkg + "/" + line.file: "package p",
+							})
+							remoteModule := "/remote/gopath/pkg/mod/example.com/library@v1.0.0"
+							if strings.HasPrefix(remoteRoot, "C:") {
+								remoteModule = "C:/gopath/pkg/mod/example.com/library@v1.0.0"
+							}
+							input := "goroutine 1 [running]:\n"
+							if withModule {
+								input += "example.com/library/" + modulePkg + ".Wait(0x1)\n" +
+									"\t" + remoteModule + "/" + modulePkg + "/" + line.file + ":1\n"
+							}
+							if stdlib {
+								input += line.pkg + "." + line.fn + "(0x1)\n\t" + remoteRoot + "/src/" + line.pkg + "/" + line.file + ":1\n"
+							}
+							input += "\n"
+							opts := DefaultOpts()
+							opts.LocalGOROOT = goroot
+							opts.LocalGOPATHs = []string{gopath}
+							opts.AnalyzeSources = false
+							s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+							if !errors.Is(err, io.EOF) {
+								t.Fatal(err)
+							}
+							wantRoot := ""
+							if stdlib {
+								wantRoot = remoteRoot
+							}
+							if s.RemoteGOROOT != wantRoot {
+								t.Fatalf("standard-library root = %q, want %q", s.RemoteGOROOT, wantRoot)
+							}
+							calls := s.Goroutines[0].Stack.Calls
+							if withModule && (calls[0].Location != GoPkg || calls[0].LocalSrcPath != pathJoin(module, modulePkg, line.file)) {
+								t.Fatalf("module was misclassified: %+v", calls[0])
+							}
+							stdIndex := 0
+							if withModule {
+								stdIndex = 1
+							}
+							if stdlib && (calls[stdIndex].Location != Stdlib || calls[stdIndex].LocalSrcPath != pathJoin(goroot, "src", line.pkg, line.file)) {
+								t.Fatalf("standard library was misclassified: %+v", calls[stdIndex])
+							}
+						})
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -1911,229 +2215,6 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	similarGoroutines(t, want, s.Goroutines)
 }
 
-// TestPanicweb implements the parsing of panicweb output.
-//
-// panicweb is a separate binary from the rest of panic because importing the
-// "net" package causes a background thread to be started, which breaks "panic
-// asleep".
-func TestPanicweb(t *testing.T) {
-	t.Parallel()
-	if runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le" {
-		t.Skip("https://github.com/maruel/panicparse/issues/66")
-	}
-	prefix := bytes.Buffer{}
-	s, suffix, err := ScanSnapshot(bytes.NewReader(internaltest.PanicwebOutput()), &prefix, defaultOpts())
-	if !errors.Is(err, io.EOF) {
-		t.Fatal(err)
-	}
-	if s == nil {
-		t.Fatal("snapshot is nil")
-	}
-	compareString(t, "panic: Here's a snapshot of a normal web server.\n\n", prefix.String())
-	compareString(t, "", string(suffix))
-	if s.RemoteGOROOT != "" {
-		t.Fatalf("unexpected RemoteGOROOT: %q", s.RemoteGOROOT)
-	}
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-	if s.RemoteGOROOT != strings.ReplaceAll(build.Default.GOROOT, "\\", "/") {
-		t.Fatalf("RemoteGOROOT mismatch; want:%q got:%q", build.Default.GOROOT, s.RemoteGOROOT)
-	}
-	if got := len(s.Goroutines); got < 30 {
-		t.Fatalf("unexpected Goroutines; want at least 30, got %d", got)
-	}
-	// The goal here is not to find the exact match since it'll change across
-	// OSes and Go versions, but to find some of the expected signatures.
-	pwebDir := pathJoin(getPanicParseDir(t), "cmd", "panicweb")
-	// Reduce the goroutines and categorize the signatures.
-	buckets := s.Aggregate(AnyPointer).Buckets
-	types := make([]panicwebSignatureType, 0, len(buckets))
-	for _, b := range buckets {
-		types = append(types, identifyPanicwebSignature(t, b, pwebDir))
-	}
-	// Count the expected types.
-	if v := pstCount(types, pstUnknown); v != 0 {
-		t.Fatalf("found %d unknown signatures", v)
-	}
-	if v := pstCount(types, pstMain); v != 1 {
-		t.Fatalf("found %d pstMain signatures", v)
-	}
-	if v := pstCount(types, pstURL1handler); v != 1 && v != 2 {
-		t.Fatalf("found %d URL1Handler signatures", v)
-	}
-	if v := pstCount(types, pstURL2handler); v != 1 && v != 2 {
-		t.Fatalf("found %d URL2Handler signatures", v)
-	}
-	if v := pstCount(types, pstClient); v == 0 {
-		t.Fatalf("found %d client signatures", v)
-	}
-	if v := pstCount(types, pstServe); v != 1 {
-		t.Fatalf("found %d serve signatures", v)
-	}
-	if v := pstCount(types, pstColorable); v != 1 {
-		t.Fatalf("found %d colorable signatures", v)
-	}
-	if v := pstCount(types, pstStdlib); v < 3 {
-		t.Fatalf("found %d stdlib signatures", v)
-	}
-}
-
-func TestIsGomodule(t *testing.T) {
-	t.Parallel()
-	pwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Our internal functions work with '/' as path separator.
-	parts := splitPath(strings.ReplaceAll(pwd, "\\", "/"))
-	gmc := gomodCache{}
-	root, importPath := gmc.isGoModule(parts)
-	if want := strings.Join(parts[:len(parts)-1], "/"); want != root {
-		t.Errorf("want: %q, got: %q", want, root)
-	}
-	if want := "github.com/maruel/panicparse/v2"; want != importPath {
-		t.Errorf("want: %q, got: %q", want, importPath)
-	}
-	got := reModule.FindStringSubmatch("foo\r\nmodule bar\r\nbaz")
-	if diff := cmp.Diff([]string{"module bar\r", "bar"}, got); diff != "" {
-		t.Fatalf("-want, +got:\n%s", diff)
-	}
-}
-
-func TestAtou(t *testing.T) {
-	t.Parallel()
-	if i, b := atou([]byte("a")); i != 0 || b {
-		t.Error("oops")
-	}
-}
-
-func TestTrimLeftSpace(t *testing.T) {
-	t.Parallel()
-	if trimLeftSpace(nil) != nil {
-		t.Error("oops")
-	}
-}
-
-func TestTrimCurlyBrackets(t *testing.T) {
-	t.Parallel()
-	data := []struct {
-		input                  []byte
-		want                   []byte
-		wantOpened, wantClosed int
-	}{
-		{nil, nil, 0, 0},
-		{[]byte(""), []byte(""), 0, 0},
-		{[]byte("a"), []byte("a"), 0, 0},
-		{[]byte("{a"), []byte("a"), 1, 0},
-		{[]byte("{{a"), []byte("a"), 2, 0},
-		{[]byte("{{a}}"), []byte("a"), 2, 2},
-		{[]byte("{a}}"), []byte("a"), 1, 2},
-		{[]byte("a}}"), []byte("a"), 0, 2},
-		{[]byte("{}"), []byte(""), 1, 1},
-		{[]byte("{{}}"), []byte(""), 2, 2},
-		// Not expected in practice.
-		{[]byte("}{"), []byte("}{"), 0, 0},
-		{[]byte("{{}}a{{}}"), []byte("}}a{{"), 2, 2},
-	}
-	for i, line := range data {
-		t.Run(fmt.Sprintf("%d-%s", i, line.input), func(t *testing.T) {
-			t.Parallel()
-			gotOpened, got, gotClosed := trimCurlyBrackets(line.input)
-			if !bytes.Equal(line.want, got) {
-				t.Errorf("want %s, got %s", line.want, got)
-			}
-			equiv := bytes.TrimRight(bytes.TrimLeft(line.input, "{"), "}")
-			if !bytes.Equal(line.want, equiv) {
-				t.Errorf("want %s, got %s", line.want, got)
-			}
-			if line.wantOpened != gotOpened {
-				t.Errorf("want %d opening curly brackets, got %d", line.wantOpened, gotOpened)
-			}
-			if line.wantClosed != gotClosed {
-				t.Errorf("want %d closing curly brackets, got %d", line.wantClosed, gotClosed)
-			}
-		})
-	}
-}
-
-func BenchmarkScanSnapshot_Guess(b *testing.B) {
-	b.ReportAllocs()
-	data := internaltest.StaticPanicwebOutput()
-	opts := defaultOpts()
-	b.ResetTimer()
-	for range b.N {
-		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
-		if !errors.Is(err, io.EOF) {
-			b.Fatal(err)
-		}
-		if s == nil {
-			b.Fatal("missing context")
-		}
-	}
-}
-
-func BenchmarkScanSnapshot_NoGuess(b *testing.B) {
-	b.ReportAllocs()
-	data := internaltest.StaticPanicwebOutput()
-	opts := defaultOpts()
-	b.ResetTimer()
-	for range b.N {
-		s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, opts)
-		if !errors.Is(err, io.EOF) {
-			b.Fatal(err)
-		}
-		if s == nil {
-			b.Fatal("missing context")
-		}
-	}
-}
-
-func BenchmarkScanSnapshot_Passthru(b *testing.B) {
-	b.ReportAllocs()
-	buf := make([]byte, b.N)
-	for i := range buf {
-		buf[i] = 'i'
-		if i%16 == 0 {
-			buf[i] = '\n'
-		}
-	}
-	prefix := bytes.Buffer{}
-	prefix.Grow(len(buf))
-	r := bytes.NewReader(buf)
-	opts := defaultOpts()
-	b.ResetTimer()
-	s, suffix, err := ScanSnapshot(r, &prefix, opts)
-	if !errors.Is(err, io.EOF) {
-		b.Fatal(err)
-	}
-	if s != nil {
-		b.Fatalf("unexpected %v", s)
-	}
-	b.StopTimer()
-	if !bytes.Equal(prefix.Bytes(), buf) {
-		b.Fatal("unexpected prefix")
-	}
-	if len(suffix) != 0 {
-		b.Fatal("unexpected suffix")
-	}
-}
-
-//
-
-type panicwebSignatureType int
-
-const (
-	pstUnknown panicwebSignatureType = iota
-	pstMain
-	pstURL1handler
-	pstURL2handler
-	pstClient
-	pstServe
-	pstColorable
-	pstStdlib
-)
-
 func pstCount(s []panicwebSignatureType, t panicwebSignatureType) int {
 	i := 0
 	for _, v := range s {
@@ -2221,18 +2302,18 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 		if b.State == "chan receive" {
 			// Warning: This is brittle and will fail whenever go-colorable is
 			// updated so only check the string minimum here.
-			if !b.Signature.Locked {
+			if !b.Locked {
 				t.Fatal("expected Locked")
 			}
 			// This is a change detector on internal/main.go.
 			want := Stack{Calls: []Call{newCallLocal("main.main in goroutine 1", Args{}, pathJoin(pwebDir, "main.go"), 148)}}
-			compareStacks(t, &b.Signature.CreatedBy, &want)
-			for i := range b.Signature.Stack.Calls {
+			compareStacks(t, &b.CreatedBy, &want)
+			for i := range b.Stack.Calls {
 				if strings.HasPrefix(b.Signature.Stack.Calls[i].ImportPath, "github.com/mattn/go-colorable") {
 					return pstColorable
 				}
 			}
-			t.Fatalf("failed to find go-colorable\n%# v", b.Signature.Stack.Calls)
+			t.Fatalf("failed to find go-colorable\n%# v", b.Stack.Calls)
 		}
 		// That's the unix.Nanosleep() or windows.SleepEx() call.
 		if b.State == "syscall" {
@@ -2266,7 +2347,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			}
 			// Process the golang.org/x/sys call specifically.
 			callIdx := 1
-			path := "golang.org/x/sys/unix"
+			importPath := "golang.org/x/sys/unix"
 			fn := "Nanosleep"
 			mainOS := "main_unix.go"
 			prefix := "golang.org/x/sys@"
@@ -2280,12 +2361,12 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			if runtime.GOOS == "windows" {
 				// SleepEx is preceded by syscall.syscalln and syscall.SyscallN.
 				callIdx = 2
-				path = "golang.org/x/sys/windows"
+				importPath = "golang.org/x/sys/windows"
 				fn = "SleepEx"
 				mainOS = "main_windows.go"
 			}
-			if b.Stack.Calls[callIdx].Func.ImportPath != path || b.Stack.Calls[callIdx].Func.Name != fn {
-				t.Fatalf("expected %q & %q, got %#v", path, fn, b.Stack.Calls[callIdx].Func)
+			if b.Stack.Calls[callIdx].Func.ImportPath != importPath || b.Stack.Calls[callIdx].Func.Name != fn {
+				t.Fatalf("expected %q & %q, got %#v", importPath, fn, b.Stack.Calls[callIdx].Func)
 			}
 			if !strings.HasPrefix(b.Stack.Calls[callIdx].RelSrcPath, prefix) {
 				t.Fatalf("expected %q, got %q", prefix, b.Stack.Calls[callIdx].RelSrcPath)
@@ -2338,8 +2419,6 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 	return pstUnknown
 }
 
-//
-
 func defaultOpts() *Opts {
 	o := DefaultOpts()
 	o.GuessPaths = false
@@ -2366,90 +2445,11 @@ func createTree(t *testing.T, root string, tree map[string]string) {
 	for path, content := range tree {
 		p := filepath.Join(root, strings.ReplaceAll(path, "/", pathSeparator))
 		b := filepath.Dir(p)
-		if err := os.MkdirAll(b, 0700); err != nil {
+		if err := os.MkdirAll(b, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-// TestScanSnapshotToolchainRoots keeps standard-library files separate from cached modules.
-func TestScanSnapshotToolchainRoots(t *testing.T) {
-	t.Parallel()
-	packages := []struct{ pkg, file, fn string }{
-		{"runtime", "proc.go", "gopark"},
-		{"net/http", "server.go", "(*Server).Serve"},
-	}
-	roots := []string{
-		"/remote/go",
-		"/remote/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.linux-amd64",
-		"C:/Go",
-		"C:/gopath/pkg/mod/golang.org/toolchain@v0.0.1-go1.23.0.windows-amd64",
-	}
-	for _, line := range packages {
-		for _, remoteRoot := range roots {
-			for _, prefix := range []string{"", "src/", "src/vendor/", "vendor/"} {
-				for _, stdlib := range []bool{false, true} {
-					for _, withModule := range []bool{false, true} {
-						if !withModule && (!stdlib || prefix != "") {
-							continue
-						}
-						t.Run(fmt.Sprintf("%s/%s/%s/stdlib=%t/module=%t", line.pkg, remoteRoot, prefix, stdlib, withModule), func(t *testing.T) {
-							t.Parallel()
-							root := filepath.ToSlash(t.TempDir())
-							gopath := pathJoin(root, "gopath")
-							goroot := pathJoin(root, "go")
-							module := pathJoin(gopath, "pkg/mod/example.com/library@v1.0.0")
-							modulePkg := prefix + line.pkg
-							createTree(t, root, map[string]string{
-								"go/src/" + line.pkg + "/" + line.file:                                     "package p",
-								"gopath/pkg/mod/example.com/library@v1.0.0/" + modulePkg + "/" + line.file: "package p",
-							})
-							remoteModule := "/remote/gopath/pkg/mod/example.com/library@v1.0.0"
-							if strings.HasPrefix(remoteRoot, "C:") {
-								remoteModule = "C:/gopath/pkg/mod/example.com/library@v1.0.0"
-							}
-							input := "goroutine 1 [running]:\n"
-							if withModule {
-								input += "example.com/library/" + modulePkg + ".Wait(0x1)\n" +
-									"\t" + remoteModule + "/" + modulePkg + "/" + line.file + ":1\n"
-							}
-							if stdlib {
-								input += line.pkg + "." + line.fn + "(0x1)\n\t" + remoteRoot + "/src/" + line.pkg + "/" + line.file + ":1\n"
-							}
-							input += "\n"
-							opts := DefaultOpts()
-							opts.LocalGOROOT = goroot
-							opts.LocalGOPATHs = []string{gopath}
-							opts.AnalyzeSources = false
-							s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
-							if !errors.Is(err, io.EOF) {
-								t.Fatal(err)
-							}
-							wantRoot := ""
-							if stdlib {
-								wantRoot = remoteRoot
-							}
-							if s.RemoteGOROOT != wantRoot {
-								t.Fatalf("standard-library root = %q, want %q", s.RemoteGOROOT, wantRoot)
-							}
-							calls := s.Goroutines[0].Stack.Calls
-							if withModule && (calls[0].Location != GoPkg || calls[0].LocalSrcPath != pathJoin(module, modulePkg, line.file)) {
-								t.Fatalf("module was misclassified: %+v", calls[0])
-							}
-							stdIndex := 0
-							if withModule {
-								stdIndex = 1
-							}
-							if stdlib && (calls[stdIndex].Location != Stdlib || calls[stdIndex].LocalSrcPath != pathJoin(goroot, "src", line.pkg, line.file)) {
-								t.Fatalf("standard library was misclassified: %+v", calls[stdIndex])
-							}
-						})
-					}
-				}
-			}
 		}
 	}
 }

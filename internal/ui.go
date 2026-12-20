@@ -42,77 +42,6 @@ type Palette struct {
 	Arguments                   string
 }
 
-// pathFormat determines how much to show.
-type pathFormat int
-
-const (
-	fullPath pathFormat = iota
-	relPath
-	basePath
-)
-
-func (pf pathFormat) formatCall(c *stack.Call) string {
-	switch pf {
-	case relPath:
-		if c.RelSrcPath != "" {
-			return fmt.Sprintf("%s:%d", c.RelSrcPath, c.Line)
-		}
-		fallthrough
-	case fullPath:
-		if c.LocalSrcPath != "" {
-			return fmt.Sprintf("%s:%d", c.LocalSrcPath, c.Line)
-		}
-		return fmt.Sprintf("%s:%d", c.RemoteSrcPath, c.Line)
-	case basePath:
-		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
-	default:
-		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
-	}
-}
-
-func (pf pathFormat) createdByString(s *stack.Signature) string {
-	if len(s.CreatedBy.Calls) == 0 {
-		return ""
-	}
-	return s.CreatedBy.Calls[0].Func.DirName + "." + s.CreatedBy.Calls[0].Func.Name + " @ " + pf.formatCall(&s.CreatedBy.Calls[0])
-}
-
-// calcBucketsLengths returns the maximum length of the source lines and
-// package names.
-func calcBucketsLengths(a *stack.Aggregated, pf pathFormat) (int, int) {
-	srcLen := 0
-	pkgLen := 0
-	for _, e := range a.Buckets {
-		for i := range e.Signature.Stack.Calls {
-			if l := len(pf.formatCall(&e.Signature.Stack.Calls[i])); l > srcLen {
-				srcLen = l
-			}
-			if l := len(e.Signature.Stack.Calls[i].Func.DirName); l > pkgLen {
-				pkgLen = l
-			}
-		}
-	}
-	return srcLen, pkgLen
-}
-
-// calcGoroutinesLengths returns the maximum length of the source lines and
-// package names.
-func calcGoroutinesLengths(s *stack.Snapshot, pf pathFormat) (int, int) {
-	srcLen := 0
-	pkgLen := 0
-	for _, e := range s.Goroutines {
-		for i := range e.Signature.Stack.Calls {
-			if l := len(pf.formatCall(&e.Signature.Stack.Calls[i])); l > srcLen {
-				srcLen = l
-			}
-			if l := len(e.Signature.Stack.Calls[i].Func.DirName); l > pkgLen {
-				pkgLen = l
-			}
-		}
-	}
-	return srcLen, pkgLen
-}
-
 // StackLines prints one complete stack trace, without the header.
 func (p *Palette) StackLines(signature *stack.Signature, srcLen, pkgLen int, pf pathFormat) string {
 	// Populate indexed entries before optionally appending the elision marker.
@@ -230,4 +159,71 @@ func (p *Palette) callLine(line *stack.Call, srcLen, pkgLen int, pf pathFormat) 
 		p.functionColor(line), line.Func.Name,
 		p.Arguments, &line.Args,
 		p.EOLReset)
+}
+
+// pathFormat determines how much to show.
+type pathFormat int
+
+const (
+	fullPath pathFormat = iota
+	relPath
+	basePath
+)
+
+func (pf pathFormat) formatCall(c *stack.Call) string {
+	switch pf {
+	case relPath:
+		if c.RelSrcPath != "" {
+			return fmt.Sprintf("%s:%d", c.RelSrcPath, c.Line)
+		}
+		fallthrough
+	case fullPath:
+		if c.LocalSrcPath != "" {
+			return fmt.Sprintf("%s:%d", c.LocalSrcPath, c.Line)
+		}
+		return fmt.Sprintf("%s:%d", c.RemoteSrcPath, c.Line)
+	case basePath:
+		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
+	default:
+		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
+	}
+}
+
+func (pf pathFormat) createdByString(s *stack.Signature) string {
+	if len(s.CreatedBy.Calls) == 0 {
+		return ""
+	}
+	return s.CreatedBy.Calls[0].Func.DirName + "." + s.CreatedBy.Calls[0].Func.Name + " @ " + pf.formatCall(&s.CreatedBy.Calls[0])
+}
+
+// calcBucketsLengths returns the maximum length of the source lines and
+// package names.
+func calcBucketsLengths(a *stack.Aggregated, pf pathFormat) (srcLen, pkgLen int) {
+	for _, e := range a.Buckets {
+		for i := range e.Stack.Calls {
+			if l := len(pf.formatCall(&e.Stack.Calls[i])); l > srcLen {
+				srcLen = l
+			}
+			if l := len(e.Stack.Calls[i].Func.DirName); l > pkgLen {
+				pkgLen = l
+			}
+		}
+	}
+	return srcLen, pkgLen
+}
+
+// calcGoroutinesLengths returns the maximum length of the source lines and
+// package names.
+func calcGoroutinesLengths(s *stack.Snapshot, pf pathFormat) (srcLen, pkgLen int) {
+	for _, e := range s.Goroutines {
+		for i := range e.Stack.Calls {
+			if l := len(pf.formatCall(&e.Stack.Calls[i])); l > srcLen {
+				srcLen = l
+			}
+			if l := len(e.Stack.Calls[i].Func.DirName); l > pkgLen {
+				pkgLen = l
+			}
+		}
+	}
+	return srcLen, pkgLen
 }

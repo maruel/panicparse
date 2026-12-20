@@ -1372,7 +1372,7 @@ func TestAugment(t *testing.T) {
 			// Create one temporary directory by subtest.
 			root := t.TempDir()
 			main := filepath.Join(root, "main.go")
-			if err := os.WriteFile(main, []byte(input), 0500); err != nil {
+			if err := os.WriteFile(main, []byte(input), 0o600); err != nil {
 				t.Fatalf("failed to write %q: %v", main, err)
 			}
 
@@ -1411,47 +1411,6 @@ func TestAugment(t *testing.T) {
 				testAugmentCommon(t, content, line.mayBeInlined, line.want)
 			}
 		})
-	}
-}
-
-func testAugmentCommon(t *testing.T, content []byte, mayBeInlined bool, want Stack) {
-	// Analyze it.
-	prefix := bytes.Buffer{}
-	s, suffix, err := ScanSnapshot(bytes.NewBuffer(content), &prefix, defaultOpts())
-	if err != nil {
-		t.Fatalf("failed to parse input: %v", err)
-	}
-	if got := prefix.String(); got != "panic: ooh\n\n" {
-		t.Fatalf("Unexpected panic output:\n%#v", got)
-	}
-	compareString(t, "exit status 2\n", string(suffix))
-	if !s.guessPaths() {
-		t.Error("expected success")
-	}
-
-	if err := s.augment(); err != nil {
-		t.Errorf("augment() returned %v", err)
-	}
-	got := s.Goroutines[0].Signature.Stack
-	zapPointers(&want, &got)
-
-	// With a non-pointer method, elided argument can be shown. It's only for
-	// test case "non-pointer method".
-	if mayBeInlined {
-		for j := range got.Calls {
-			if !want.Calls[j].Args.Elided {
-				got.Calls[j].Args.Elided = false
-			}
-			if got.Calls[j].Args.Values == nil {
-				want.Calls[j].Args.Values = nil
-			}
-		}
-	}
-
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Logf("Different (-want +got):\n%s", diff)
-		t.Logf("Output:\n%s", content)
-		t.FailNow()
 	}
 }
 
@@ -1586,72 +1545,8 @@ func TestLineToByteOffsets(t *testing.T) {
 
 //
 
-const pointer = uint64(0x2fffffff)
+const pointer uint64 = 0x2fffffff
 const pointerStr = "0x2fffffff"
-
-func overrideEnv(env []string, key, value string) []string {
-	prefix := key + "="
-	for i, e := range env {
-		if strings.HasPrefix(e, prefix) {
-			env[i] = prefix + value
-			return env
-		}
-	}
-	return append(env, prefix+value)
-}
-
-func getCrash(t *testing.T, main string, disableInline bool) []byte {
-	args := []string{"run"}
-	if disableInline {
-		// Disable both optimization (-N) and inlining (-l).
-		args = append(args, "-gcflags", "-N -l")
-	}
-	cmd := exec.CommandContext(t.Context(), "go", append(args, main)...)
-	// Use the Go 1.4 compatible format.
-	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "1")
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Helper()
-		t.Fatal("expected error since this is supposed to crash")
-	}
-	return out
-}
-
-// zapPointers zaps out pointers in got.
-func zapPointers(want, got *Stack) {
-	for i := range got.Calls {
-		if i >= len(want.Calls) {
-			// When using GOTRACEBACK=2, it'll include runtime.main() and
-			// runtime.goexit(). Ignore these since they could be changed in a future
-			// version.
-			got.Calls = got.Calls[:len(want.Calls)]
-			break
-		}
-		gotArgs := got.Calls[i].Args
-		ptrsToReplace := zapPointersInArgs(want.Calls[i].Args, gotArgs)
-		for _, ptr := range ptrsToReplace {
-			for k := range gotArgs.Processed {
-				gotArgs.Processed[k] = strings.ReplaceAll(gotArgs.Processed[k], ptr, pointerStr)
-			}
-		}
-	}
-}
-
-func zapPointersInArgs(want, got Args) (ptrs []string) {
-	for j := range got.Values {
-		if j >= len(want.Values) {
-			break
-		}
-		if want.Values[j].IsAggregate && got.Values[j].IsAggregate {
-			ptrs = append(ptrs, zapPointersInArgs(want.Values[j].Fields, got.Values[j].Fields)...)
-		} else if want.Values[j].IsPtr && got.Values[j].IsPtr {
-			// Record the existing pointer value and then replace.
-			ptrs = append(ptrs, fmt.Sprintf("0x%x", got.Values[j].Value))
-			got.Values[j].Value = want.Values[j].Value
-		}
-	}
-	return ptrs
-}
 
 // TestAugmentCall covers signed stack words and unused high bits of narrow values.
 func TestAugmentCall(t *testing.T) {
@@ -1735,4 +1630,108 @@ func main() {
 	if call.LocalSrcPath != filepath.ToSlash(main) || len(call.Args.Processed) == 0 {
 		t.Fatalf("generic method source was not analyzed: %+v", call)
 	}
+}
+
+func testAugmentCommon(t *testing.T, content []byte, mayBeInlined bool, want Stack) {
+	// Analyze it.
+	prefix := bytes.Buffer{}
+	s, suffix, err := ScanSnapshot(bytes.NewBuffer(content), &prefix, defaultOpts())
+	if err != nil {
+		t.Fatalf("failed to parse input: %v", err)
+	}
+	if got := prefix.String(); got != "panic: ooh\n\n" {
+		t.Fatalf("Unexpected panic output:\n%#v", got)
+	}
+	compareString(t, "exit status 2\n", string(suffix))
+	if !s.guessPaths() {
+		t.Error("expected success")
+	}
+
+	if err := s.augment(); err != nil {
+		t.Errorf("augment() returned %v", err)
+	}
+	got := s.Goroutines[0].Stack
+	zapPointers(&want, &got)
+
+	// With a non-pointer method, elided argument can be shown. It's only for
+	// test case "non-pointer method".
+	if mayBeInlined {
+		for j := range got.Calls {
+			if !want.Calls[j].Args.Elided {
+				got.Calls[j].Args.Elided = false
+			}
+			if got.Calls[j].Args.Values == nil {
+				want.Calls[j].Args.Values = nil
+			}
+		}
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Logf("Different (-want +got):\n%s", diff)
+		t.Logf("Output:\n%s", content)
+		t.FailNow()
+	}
+}
+
+func overrideEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, e := range env {
+		if strings.HasPrefix(e, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
+}
+
+func getCrash(t *testing.T, main string, disableInline bool) []byte {
+	args := []string{"run"}
+	if disableInline {
+		// Disable both optimization (-N) and inlining (-l).
+		args = append(args, "-gcflags", "-N -l")
+	}
+	cmd := exec.CommandContext(t.Context(), "go", append(args, main)...)
+	// Use the Go 1.4 compatible format.
+	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("expected error since this is supposed to crash")
+	}
+	return out
+}
+
+// zapPointers zaps out pointers in got.
+func zapPointers(want, got *Stack) {
+	for i := range got.Calls {
+		if i >= len(want.Calls) {
+			// When using GOTRACEBACK=2, it'll include runtime.main() and
+			// runtime.goexit(). Ignore these since they could be changed in a future
+			// version.
+			got.Calls = got.Calls[:len(want.Calls)]
+			break
+		}
+		gotArgs := got.Calls[i].Args
+		ptrsToReplace := zapPointersInArgs(want.Calls[i].Args, gotArgs)
+		for _, ptr := range ptrsToReplace {
+			for k := range gotArgs.Processed {
+				gotArgs.Processed[k] = strings.ReplaceAll(gotArgs.Processed[k], ptr, pointerStr)
+			}
+		}
+	}
+}
+
+func zapPointersInArgs(want, got Args) (ptrs []string) {
+	for j := range got.Values {
+		if j >= len(want.Values) {
+			break
+		}
+		if want.Values[j].IsAggregate && got.Values[j].IsAggregate {
+			ptrs = append(ptrs, zapPointersInArgs(want.Values[j].Fields, got.Values[j].Fields)...)
+		} else if want.Values[j].IsPtr && got.Values[j].IsPtr {
+			// Record the existing pointer value and then replace.
+			ptrs = append(ptrs, fmt.Sprintf("0x%x", got.Values[j].Value))
+			got.Values[j].Value = want.Values[j].Value
+		}
+	}
+	return ptrs
 }

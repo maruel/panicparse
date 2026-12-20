@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"go/build"
+	"html/template"
 	"io"
 	"os"
 	"os/user"
@@ -95,7 +96,7 @@ func (o *Opts) isValid() bool {
 	return true
 }
 
-// Snapshot is a parsed runtime.Stack() or race detector dump.
+// Snapshot is a parsed [runtime.Stack]() or race detector dump.
 type Snapshot struct {
 	// Goroutines is the Goroutines found.
 	//
@@ -143,19 +144,19 @@ type Snapshot struct {
 	_ struct{}
 }
 
-// ScanSnapshot scans the Reader for the output from runtime.Stack() in br.
+// ScanSnapshot scans the Reader for the output from [runtime.Stack]() in br.
 //
 // Returns nil *Snapshot if no stack trace was detected.
 //
 // If a Snapshot is returned, you can call the function again to find another
-// trace, or do io.Copy(br, out) to flush the rest of the stream.
+// trace, or do [io.Copy](br, out) to flush the rest of the stream.
 //
-// ParseSnapshot processes the output from runtime.Stack() or the race detector.
+// ParseSnapshot processes the output from [runtime.Stack]() or the race detector.
 //
 // Returns a nil *Snapshot if no stack trace was detected and SearchSnapshot()
 // was a false positive.
 //
-// Returns io.EOF if all of reader was read.
+// Returns [io.EOF] if all of reader was read.
 //
 // The suffix of the stack trace is returned as []byte.
 //
@@ -221,6 +222,80 @@ func (s *Snapshot) IsRace() bool {
 	return s.Goroutines[0].RaceAddr != 0
 }
 
+// Aggregate merges similar goroutines into buckets.
+//
+// The buckets are ordered in library provided order of relevancy. You can
+// reorder at your choosing.
+func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
+	type count struct {
+		ids   []int
+		first bool
+	}
+	b := map[*Signature]*count{}
+	// O(n²). Fix eventually.
+	for _, routine := range s.Goroutines {
+		found := false
+		for key, c := range b {
+			// When a match is found, this effectively drops the other goroutine ID.
+			if !key.similar(&routine.Signature, similar) {
+				continue
+			}
+			found = true
+			c.ids = append(c.ids, routine.ID)
+			c.first = c.first || routine.First
+			if !key.equal(&routine.Signature) {
+				// Almost but not quite equal. There's different pointers passed
+				// around but the same values. Zap out the different values.
+				newKey := key.merge(&routine.Signature)
+				b[newKey] = c
+				delete(b, key)
+			}
+			break
+		}
+		if !found {
+			// Create a copy of the Signature, since it will be mutated.
+			key := &Signature{}
+			*key = routine.Signature
+			b[key] = &count{ids: []int{routine.ID}, first: routine.First}
+		}
+	}
+	bs := make([]*Bucket, 0, len(b))
+	for signature, c := range b {
+		sort.Ints(c.ids)
+		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, First: c.first})
+	}
+	// Do reverse sort.
+	sort.SliceStable(bs, func(i, j int) bool {
+		l := bs[i]
+		r := bs[j]
+		if l.First || r.First {
+			return l.First
+		}
+		if l.less(&r.Signature) {
+			return true
+		}
+		if r.less(&l.Signature) {
+			return false
+		}
+		return len(r.IDs) > len(l.IDs)
+	})
+	return &Aggregated{
+		Snapshot: s,
+		Buckets:  bs,
+	}
+}
+
+// ToHTML formats the snapshot as HTML to the writer.
+//
+// Use footer to add custom HTML at the bottom of the page.
+func (s *Snapshot) ToHTML(w io.Writer, footer template.HTML) error {
+	data := map[string]any{
+		"Footer":   footer,
+		"Snapshot": s,
+	}
+	return toHTML(w, data)
+}
+
 func (s *Snapshot) guessPaths() bool {
 	b := s.findRoots() == 0
 	for _, r := range s.Goroutines {
@@ -249,6 +324,92 @@ func (s *Snapshot) augment() error {
 		}
 	}
 	return err
+}
+
+// findRoots sets member RemoteGOROOT, RemoteGOPATHs and LocalGomods.
+//
+// This causes disk I/O as it checks for file presence.
+//
+// Returns the number of missing files.
+func (s *Snapshot) findRoots() int {
+	// TODO(maruel): Reduce memory allocations in this function.
+	s.RemoteGOPATHs = map[string]string{}
+	s.LocalGomods = map[string]string{}
+	missing := 0
+	gmc := gomodCache{}
+	const src = "/src"
+	// Standard-library frames identify GOROOT before module-cache paths can claim it.
+	// Downloaded toolchains can live inside GOPATH/pkg/mod.
+	if s.RemoteGOROOT == "" && s.LocalGOROOT != "" {
+	findStdlib:
+		for _, g := range s.Goroutines {
+			for _, calls := range [][]Call{g.Stack.Calls, g.CreatedBy.Calls} {
+				for i := range calls {
+					c := &calls[i]
+					suffix := src + "/" + c.Func.ImportPath + "/" + c.SrcName
+					if strings.HasSuffix(c.RemoteSrcPath, suffix) && isFile(s.LocalGOROOT+suffix) {
+						s.RemoteGOROOT = strings.TrimSuffix(c.RemoteSrcPath, suffix)
+						break findStdlib
+					}
+				}
+			}
+		}
+	}
+	for _, f := range getFiles(s.Goroutines) {
+		// TODO(maruel): Could a stack dump have mixed cases? I think it's
+		// possible, need to confirm and handle.
+
+		// First checks skip file I/O.
+		if s.RemoteGOROOT != "" && strings.HasPrefix(f, s.RemoteGOROOT+"/src/") {
+			// stdlib.
+			continue
+		}
+		if hasSrcPrefix(f, s.RemoteGOPATHs) {
+			// $GOPATH/src or go.mod dependency in $GOPATH/pkg/mod.
+			continue
+		}
+		if hasPrefix(f, s.LocalGomods) {
+			continue
+		}
+
+		// At this point, disk will be looked up.
+		parts := splitPath(f)
+		// Initializes RemoteGOPATHs.
+		found := false
+		for _, l := range s.LocalGOPATHs {
+			if r := isRootedIn(l+src, parts); r != "" {
+				s.RemoteGOPATHs[r[:len(r)-len(src)]] = l
+				found = true
+				break
+			}
+			const pkgmod = "/pkg/mod"
+			if r := isRootedIn(l+pkgmod, parts); r != "" {
+				s.RemoteGOPATHs[r[:len(r)-len(pkgmod)]] = l
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		// Initializes localGomods.
+		if len(parts) > 1 {
+			// Search upward looking for a go.mod.
+			if root, importPath := gmc.isGoModule(parts[:len(parts)-1]); root != "" {
+				s.LocalGomods[root] = importPath
+				continue
+			}
+		}
+		if isFile(f) {
+			// Assumes "go run" was used, thus is package main. Still consider it a
+			// "go module" but in the weakest sense.
+			s.LocalGomods[path.Dir(f)] = "main"
+			continue
+		}
+		// If the source is not found, just too bad.
+		missing++
+	}
+	return missing
 }
 
 // Private stuff.
@@ -455,18 +616,6 @@ type scanningState struct {
 	goroutineIndex int
 }
 
-func isFramesElidedLine(line []byte) bool {
-	// before go1.21:
-	// ...additional frames elided...
-	//
-	// go1.21 and newer:
-	// print("...", elide, " frames elided...\n")
-	framesElided := []byte("...additional frames elided...")
-	return bytes.Equal(line, framesElided) ||
-		bytes.HasPrefix(line, []byte("...")) &&
-			bytes.HasSuffix(line, []byte(" frames elided..."))
-}
-
 // scan scans one line, updates goroutines and move to the next state.
 //
 // Returns true if the line was processed and thus should not be printed out.
@@ -512,12 +661,10 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	case done:
 		return false, nil
 
-	case looking:
-		// We could look for '^panic:' but this is more risky, there can be a lot
-		// of junk between this and the stack dump.
-		fallthrough
-
-	case betweenRoutine:
+	case looking, betweenRoutine:
+		// When looking, we could look for '^panic:' but this is more risky, there
+		// can be a lot of junk between this and the stack dump.
+		//
 		// Look for a goroutine header.
 		if match := reRoutineHeader.FindSubmatch(trimmed); match != nil {
 			if id, ok := atou(match[2]); ok {
@@ -814,6 +961,18 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	}
 }
 
+func isFramesElidedLine(line []byte) bool {
+	// before go1.21:
+	// ...additional frames elided...
+	//
+	// go1.21 and newer:
+	// print("...", elide, " frames elided...\n")
+	framesElided := []byte("...additional frames elided...")
+	return bytes.Equal(line, framesElided) ||
+		bytes.HasPrefix(line, []byte("...")) &&
+			bytes.HasSuffix(line, []byte(" frames elided..."))
+}
+
 // parseFunc only return an error if it also returns true.
 //
 // Uses reFunc.
@@ -941,8 +1100,8 @@ func hasSrcPrefix(p string, s map[string]string) bool {
 func getFiles(goroutines []*Goroutine) []string {
 	files := map[string]struct{}{}
 	for _, g := range goroutines {
-		for _, c := range g.Stack.Calls {
-			files[c.RemoteSrcPath] = struct{}{}
+		for i := range g.Stack.Calls {
+			files[g.Stack.Calls[i].RemoteSrcPath] = struct{}{}
 		}
 	}
 	if len(files) == 0 {
@@ -1007,7 +1166,7 @@ type gomodCache map[string]struct{}
 
 // isGoModule returns the string to the directory containing a go.mod file, and
 // the go import path it represents, if found.
-func (g *gomodCache) isGoModule(parts []string) (string, string) {
+func (g *gomodCache) isGoModule(parts []string) (root, importPath string) {
 	for i := len(parts); i > 0; i-- {
 		prefix := pathJoin(parts[:i]...)
 		// Was already looked up.
@@ -1029,95 +1188,6 @@ func (g *gomodCache) isGoModule(parts []string) (string, string) {
 		}
 	}
 	return "", ""
-}
-
-// findRoots sets member RemoteGOROOT, RemoteGOPATHs and LocalGomods.
-//
-// This causes disk I/O as it checks for file presence.
-//
-// Returns the number of missing files.
-func (s *Snapshot) findRoots() int {
-	// TODO(maruel): Reduce memory allocations in this function.
-	s.RemoteGOPATHs = map[string]string{}
-	s.LocalGomods = map[string]string{}
-	missing := 0
-	gmc := gomodCache{}
-	const src = "/src"
-	// Standard-library frames identify GOROOT before module-cache paths can claim it.
-	// Downloaded toolchains can live inside GOPATH/pkg/mod.
-	if s.RemoteGOROOT == "" && s.LocalGOROOT != "" {
-	findStdlib:
-		for _, g := range s.Goroutines {
-			for _, calls := range [][]Call{g.Stack.Calls, g.CreatedBy.Calls} {
-				for _, c := range calls {
-					suffix := src + "/" + c.Func.ImportPath + "/" + c.SrcName
-					if strings.HasSuffix(c.RemoteSrcPath, suffix) && isFile(s.LocalGOROOT+suffix) {
-						s.RemoteGOROOT = strings.TrimSuffix(c.RemoteSrcPath, suffix)
-						break findStdlib
-					}
-				}
-			}
-		}
-	}
-	for _, f := range getFiles(s.Goroutines) {
-		// TODO(maruel): Could a stack dump have mixed cases? I think it's
-		// possible, need to confirm and handle.
-		// log.Printf("  Analyzing %s", f)
-
-		// First checks skip file I/O.
-		if s.RemoteGOROOT != "" && strings.HasPrefix(f, s.RemoteGOROOT+"/src/") {
-			// stdlib.
-			continue
-		}
-		if hasSrcPrefix(f, s.RemoteGOPATHs) {
-			// $GOPATH/src or go.mod dependency in $GOPATH/pkg/mod.
-			continue
-		}
-		if hasPrefix(f, s.LocalGomods) {
-			continue
-		}
-
-		// At this point, disk will be looked up.
-		parts := splitPath(f)
-		// Initializes RemoteGOPATHs.
-		found := false
-		for _, l := range s.LocalGOPATHs {
-			if r := isRootedIn(l+src, parts); r != "" {
-				// log.Printf("Found RemoteGOPATHs[%s] = %s", r[:len(r)-len(src)], l)
-				s.RemoteGOPATHs[r[:len(r)-len(src)]] = l
-				found = true
-				break
-			}
-			const pkgmod = "/pkg/mod"
-			if r := isRootedIn(l+pkgmod, parts); r != "" {
-				// log.Printf("Found RemoteGOPATHs[%s] = %s", r[:len(r)-len(pkgmod)], l)
-				s.RemoteGOPATHs[r[:len(r)-len(pkgmod)]] = l
-				found = true
-				break
-			}
-		}
-		if found {
-			continue
-		}
-		// Initializes localGomods.
-		if len(parts) > 1 {
-			// Search upward looking for a go.mod.
-			if root, path := gmc.isGoModule(parts[:len(parts)-1]); root != "" {
-				s.LocalGomods[root] = path
-				continue
-			}
-		}
-		if isFile(f) {
-			// Assumes "go run" was used, thus is package main. Still consider it a
-			// "go module" but in the weakest sense.
-			s.LocalGomods[path.Dir(f)] = "main"
-			continue
-		}
-		// If the source is not found, just too bad.
-		// log.Printf("Failed to find locally: %s", f)
-		missing++
-	}
-	return missing
 }
 
 // getGOPATHs returns parsed GOPATH or its default, using "/" as path separator.
@@ -1194,7 +1264,7 @@ func trimLeftSpace(s []byte) []byte {
 // bytes.TrimRight(bytes.TrimLeft(s, "{"), "}"). The function
 // also returns the number of curly brackets trimmed from the
 // left and the right.
-func trimCurlyBrackets(s []byte) (int, []byte, int) {
+func trimCurlyBrackets(s []byte) (left int, trimmed []byte, right int) {
 	i, j := 0, len(s)
 	for ; i < j; i++ {
 		if s[i] != '{' {

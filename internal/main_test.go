@@ -130,13 +130,6 @@ func TestMainFn(t *testing.T) {
 
 //
 
-func compareString(t *testing.T, want, got string) {
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
-		t.Fatalf("Mismatch (-want +got):\n%s", diff)
-	}
-}
-
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if !testing.Verbose() {
@@ -147,4 +140,10 @@ func TestMain(m *testing.M) {
 		log.Fatal(err)
 	}
 	os.Exit(m.Run())
+}
+
+func compareString(t *testing.T, want, got string) {
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("Mismatch (-want +got):\n%s", diff)
+	}
 }

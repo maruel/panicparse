@@ -34,7 +34,7 @@ func GetAsync(url string) {
 	}()
 }
 
-// URL1Handler is a http.HandlerFunc that hangs.
+// URL1Handler is a [http.HandlerFunc] that hangs.
 func URL1Handler(w http.ResponseWriter, _ *http.Request) {
 	// Respond the HTTP header to unblock the http.Get() function.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -45,7 +45,7 @@ func URL1Handler(w http.ResponseWriter, _ *http.Request) {
 	<-Unblock
 }
 
-// URL2Handler is a http.HandlerFunc that hangs.
+// URL2Handler is a [http.HandlerFunc] that hangs.
 func URL2Handler(w http.ResponseWriter, _ *http.Request) {
 	// Respond the HTTP header to unblock the http.Get() function.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

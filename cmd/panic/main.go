@@ -132,7 +132,7 @@ func rerunWithFastCrash() {
 			_, _ = fmt.Fprintln(stdErr, err)
 			os.Exit(1)
 		}
-		c := exec.CommandContext(context.Background(), exe, os.Args[1:]...) // #nosec G204 G702 -- re-executes this binary without a shell.
+		c := exec.CommandContext(context.Background(), exe, os.Args[1:]...) // #nosec G702 -- re-executes this binary without a shell.
 		c.Env = append(os.Environ(), "GORACE=log_path=stderr halt_on_error=1")
 		c.Stderr = os.Stderr
 		if err := c.Run(); err != nil {

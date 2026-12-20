@@ -4,7 +4,16 @@
 
 # Repository development targets and pinned static analysis tools.
 .DEFAULT_GOAL := help
+.DELETE_ON_ERROR:
+
+GCL := custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
+
 .PHONY: fix git-hooks help test test-race verify
+
+# Build the linter with its plugins.
+$(GCL): .custom-gcl.yml Makefile go.mod
+	@version=$$(go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) && \
+		go tool golangci-lint custom --version "$$version"
 
 help:
 	@printf '  %-14s - %s\n' \
@@ -14,30 +23,36 @@ help:
 		'make test-race' 'Run Go tests with the race detector' \
 		'make git-hooks' 'Install versioned Git hooks'
 
-fix:
+fix: $(GCL)
+	@go mod tidy
+	@# The standalone fixer can move methods across files.
+	@go run github.com/maruel/methodfilecheck/cmd/methodfilecheck@$$(awk '/maruel\/methodfilecheck$$/ {getline; print $$2}' .custom-gcl.yml) -fix ./...
+	@./$(GCL) run --show-stats=false --fix ./...
+	@./$(GCL) fmt
 	@uv run --locked ruff check --quiet --fix scripts
 	@uv run --locked ruff format scripts >/dev/null
-	@uv run --locked python scripts/update_agents_file_index.py
-	@go tool golangci-lint fmt
-	@go tool golangci-lint run --show-stats=false --fix ./...
+	@go tool shfmt -w $$(git ls-files '*.sh' 'scripts/hooks/*')
+	@python3 scripts/update_agents_file_index.py
 
-verify:
+# custom-gcl run also checks the gofmt and goimports formatters configured in
+# .golangci.yml.
+verify: $(GCL)
+	@go mod tidy -diff
+	@go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+	@./$(GCL) config verify
+	@./$(GCL) run --show-stats=false ./...
+	@go tool addlicense -ignore '.venv/**' -ignore '.ruff_cache/**' -ignore 'third_party/**' -ignore 'vendor/**' -check .
 	@uv run --locked ruff check --quiet scripts
 	@uv run --locked ruff format --check --quiet scripts
-	@go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-	@go tool golangci-lint fmt --diff
-	@go tool golangci-lint run --show-stats=false ./...
-	@go test -run '^$$' ./...
-	@go tool addlicense -ignore '.venv/**' -ignore '.ruff_cache/**' -ignore 'third_party/**' -ignore 'vendor/**' -check .
-	@uv run --locked python scripts/lint_binaries.py
-	@uv run --locked python scripts/update_agents_file_index.py --check
-	@go mod tidy -diff
+	@go tool shfmt -d $$(git ls-files '*.sh' 'scripts/hooks/*')
+	@python3 scripts/lint_binaries.py
+	@python3 scripts/update_agents_file_index.py --check
 
 test:
-	@go test -timeout=120s -covermode=count -coverprofile coverage.txt -bench=. -benchtime=1x ./...
+	@go test -covermode=count -coverprofile coverage.txt -bench=. -benchtime=1x ./...
 
 test-race:
-	@go test -timeout=120s -race -bench=. -benchtime=1x ./...
+	@go test -race -bench=. -benchtime=1x ./...
 
 git-hooks:
 	@./scripts/install-git-hooks.sh

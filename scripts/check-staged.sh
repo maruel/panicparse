@@ -26,5 +26,5 @@ if [[ -n "$untracked" ]]; then
   printf '%s\n' 'Stage or ignore untracked files before committing; the index check includes them:' "$untracked" >&2
   exit 1
 fi
-uv run --locked python scripts/lint_binaries.py
-uv run --locked python scripts/update_agents_file_index.py --check
+python3 scripts/lint_binaries.py
+python3 scripts/update_agents_file_index.py --check

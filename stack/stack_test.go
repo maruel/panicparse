@@ -19,65 +19,68 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-func TestFuncInit(t *testing.T) {
+func TestFunc(t *testing.T) {
 	t.Parallel()
-	data := []struct {
-		raw  string
-		want Func
-	}{
-		{
-			"github.com/maruel/panicparse/cmd/panic/internal/%c3%b9tf8.(*Strùct).Pànic",
-			Func{
-				Complete:   "github.com/maruel/panicparse/cmd/panic/internal/ùtf8.(*Strùct).Pànic",
-				ImportPath: "github.com/maruel/panicparse/cmd/panic/internal/ùtf8",
-				DirName:    "ùtf8",
-				Name:       "(*Strùct).Pànic",
-				IsExported: true,
+	t.Run("Init", func(t *testing.T) {
+		t.Parallel()
+		data := []struct {
+			raw  string
+			want Func
+		}{
+			{
+				"github.com/maruel/panicparse/cmd/panic/internal/%c3%b9tf8.(*Strùct).Pànic",
+				Func{
+					Complete:   "github.com/maruel/panicparse/cmd/panic/internal/ùtf8.(*Strùct).Pànic",
+					ImportPath: "github.com/maruel/panicparse/cmd/panic/internal/ùtf8",
+					DirName:    "ùtf8",
+					Name:       "(*Strùct).Pànic",
+					IsExported: true,
+				},
 			},
-		},
-		{
-			"gopkg.in/yaml%2ev2.handleErr",
-			Func{
-				Complete:   "gopkg.in/yaml.v2.handleErr",
-				ImportPath: "gopkg.in/yaml.v2",
-				DirName:    "yaml.v2",
-				Name:       "handleErr",
+			{
+				"gopkg.in/yaml%2ev2.handleErr",
+				Func{
+					Complete:   "gopkg.in/yaml.v2.handleErr",
+					ImportPath: "gopkg.in/yaml.v2",
+					DirName:    "yaml.v2",
+					Name:       "handleErr",
+				},
 			},
-		},
-		{
-			"github.com/maruel/panicparse/vendor/golang.org/x/sys/unix.Nanosleep",
-			Func{
-				Complete:   "github.com/maruel/panicparse/vendor/golang.org/x/sys/unix.Nanosleep",
-				ImportPath: "github.com/maruel/panicparse/vendor/golang.org/x/sys/unix",
-				DirName:    "unix",
-				Name:       "Nanosleep",
-				IsExported: true,
+			{
+				"github.com/maruel/panicparse/vendor/golang.org/x/sys/unix.Nanosleep",
+				Func{
+					Complete:   "github.com/maruel/panicparse/vendor/golang.org/x/sys/unix.Nanosleep",
+					ImportPath: "github.com/maruel/panicparse/vendor/golang.org/x/sys/unix",
+					DirName:    "unix",
+					Name:       "Nanosleep",
+					IsExported: true,
+				},
 			},
-		},
-		{
-			"main.func·001",
-			Func{
-				Complete:   "main.func·001",
-				ImportPath: "main",
-				DirName:    "main",
-				Name:       "func·001",
-				IsPkgMain:  true,
+			{
+				"main.func·001",
+				Func{
+					Complete:   "main.func·001",
+					ImportPath: "main",
+					DirName:    "main",
+					Name:       "func·001",
+					IsPkgMain:  true,
+				},
 			},
-		},
-		{
-			"gc",
-			Func{
-				Complete: "gc",
-				Name:     "gc",
+			{
+				"gc",
+				Func{
+					Complete: "gc",
+					Name:     "gc",
+				},
 			},
-		},
-	}
-	for _, line := range data {
-		got := newFunc(line.raw)
-		if diff := cmp.Diff(line.want, got); diff != "" {
-			t.Fatalf("Call mismatch (-want +got):\n%s", diff)
 		}
-	}
+		for _, line := range data {
+			got := newFunc(line.raw)
+			if diff := cmp.Diff(line.want, got); diff != "" {
+				t.Fatalf("Call mismatch (-want +got):\n%s", diff)
+			}
+		}
+	})
 }
 
 func TestCallPkg(t *testing.T) {
@@ -274,56 +277,56 @@ func TestArgs(t *testing.T) {
 
 func TestSignature(t *testing.T) {
 	t.Parallel()
-	s := getSignature()
-	compareString(t, "", s.SleepString())
-	s.SleepMax = 10
-	compareString(t, "0~10 minutes", s.SleepString())
-	s.SleepMin = 10
-	compareString(t, "10 minutes", s.SleepString())
-}
-
-func TestSignature_Equal(t *testing.T) {
-	t.Parallel()
-	s1 := getSignature()
-	s2 := getSignature()
-	if !s1.equal(s2) {
-		t.Fatal("equal")
-	}
-	s2.State = "foo"
-	if s1.equal(s2) {
-		t.Fatal("inequal")
-	}
-}
-
-func TestSignature_Similar(t *testing.T) {
-	t.Parallel()
-	s1 := getSignature()
-	s2 := getSignature()
-	if !s1.similar(s2, ExactFlags) {
-		t.Fatal("equal")
-	}
-	s2.State = "foo"
-	if s1.similar(s2, ExactFlags) {
-		t.Fatal("inequal")
-	}
-}
-
-func TestSignature_Less(t *testing.T) {
-	t.Parallel()
-	s1 := getSignature()
-	s2 := getSignature()
-	if s1.less(s2) || s2.less(s1) {
-		t.Fatal("less")
-	}
-	s2.State = "foo"
-	if !s1.less(s2) || s2.less(s1) {
-		t.Fatal("not less")
-	}
-	s2 = getSignature()
-	s2.Stack.Calls = s2.Stack.Calls[:1]
-	if !s1.less(s2) || s2.less(s1) {
-		t.Fatal("not less")
-	}
+	t.Run("SleepString", func(t *testing.T) {
+		t.Parallel()
+		s := getSignature()
+		compareString(t, "", s.SleepString())
+		s.SleepMax = 10
+		compareString(t, "0~10 minutes", s.SleepString())
+		s.SleepMin = 10
+		compareString(t, "10 minutes", s.SleepString())
+	})
+	t.Run("Equal", func(t *testing.T) {
+		t.Parallel()
+		s1 := getSignature()
+		s2 := getSignature()
+		if !s1.equal(s2) {
+			t.Fatal("equal")
+		}
+		s2.State = "foo"
+		if s1.equal(s2) {
+			t.Fatal("inequal")
+		}
+	})
+	t.Run("Similar", func(t *testing.T) {
+		t.Parallel()
+		s1 := getSignature()
+		s2 := getSignature()
+		if !s1.similar(s2, ExactFlags) {
+			t.Fatal("equal")
+		}
+		s2.State = "foo"
+		if s1.similar(s2, ExactFlags) {
+			t.Fatal("inequal")
+		}
+	})
+	t.Run("Less", func(t *testing.T) {
+		t.Parallel()
+		s1 := getSignature()
+		s2 := getSignature()
+		if s1.less(s2) || s2.less(s1) {
+			t.Fatal("less")
+		}
+		s2.State = "foo"
+		if !s1.less(s2) || s2.less(s1) {
+			t.Fatal("not less")
+		}
+		s2 = getSignature()
+		s2.Stack.Calls = s2.Stack.Calls[:1]
+		if !s1.less(s2) || s2.less(s1) {
+			t.Fatal("not less")
+		}
+	})
 }
 
 //
@@ -369,6 +372,16 @@ func init() {
 	}
 }
 
+// TestMain manages a temporary directory to build on first use ../cmd/panic
+// and clean up at the end.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if !testing.Verbose() {
+		log.SetOutput(io.Discard)
+	}
+	os.Exit(m.Run())
+}
+
 func newFunc(s string) Func {
 	f := Func{}
 	if s != "" {
@@ -402,17 +415,14 @@ func compareErr(t *testing.T, want, got error) {
 		return
 	}
 	if want == nil || got == nil {
-		t.Helper()
 		t.Errorf("want: %v, got: %v", want, got)
 	} else if want.Error() != got.Error() {
-		t.Helper()
 		t.Errorf("want: %q, got: %q", want.Error(), got.Error())
 	}
 }
 
 func compareString(t *testing.T, want, got string) {
 	if want != got {
-		t.Helper()
 		t.Fatalf("%q != %q", want, got)
 	}
 }
@@ -423,14 +433,12 @@ func compareString(t *testing.T, want, got string) {
 func similarGoroutines(t *testing.T, want, got []*Goroutine) {
 	zapGoroutines(t, want, got)
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
 		t.Fatalf("Goroutine mismatch (-want +got):\n%s", diff)
 	}
 }
 
 func zapGoroutines(t *testing.T, want, got []*Goroutine) {
 	if len(want) != len(got) {
-		t.Helper()
 		t.Error("different []*Goroutine length")
 		return
 	}
@@ -446,14 +454,12 @@ func zapGoroutines(t *testing.T, want, got []*Goroutine) {
 func similarSignatures(t *testing.T, want, got *Signature) {
 	zapSignatures(t, want, got)
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
 		t.Fatalf("Signature mismatch (-want +got):\n%s", diff)
 	}
 }
 
 func zapSignatures(t *testing.T, want, got *Signature) {
 	// Signature.Stack.([]Call)
-	t.Helper()
 	if len(want.Stack.Calls) != len(got.Stack.Calls) {
 		t.Error("different call length")
 		return
@@ -469,12 +475,8 @@ func zapSignatures(t *testing.T, want, got *Signature) {
 
 func zapStacks(t *testing.T, want, got *Stack) {
 	if len(want.Calls) != len(got.Calls) {
-		t.Helper()
 		t.Error("different Stack.[]Call length")
 		return
-	}
-	if len(want.Calls) != 0 {
-		t.Helper()
 	}
 	for i := range want.Calls {
 		zapCalls(t, &want.Calls[i], &got.Calls[i])
@@ -482,7 +484,6 @@ func zapStacks(t *testing.T, want, got *Stack) {
 }
 
 func zapCalls(t *testing.T, want, got *Call) {
-	t.Helper()
 	if want.Line != 0 && got.Line != 0 {
 		want.Line = 42
 		got.Line = 42
@@ -492,12 +493,8 @@ func zapCalls(t *testing.T, want, got *Call) {
 
 func zapArgs(t *testing.T, want, got *Args) {
 	if len(want.Values) != len(got.Values) {
-		t.Helper()
 		t.Error("different Args.Values length")
 		return
-	}
-	if len(want.Values) != 0 {
-		t.Helper()
 	}
 	for i := range want.Values {
 		if want.Values[i].Value != 0 && got.Values[i].Value != 0 {
@@ -519,14 +516,12 @@ func zapArgs(t *testing.T, want, got *Args) {
 
 func compareGoroutines(t *testing.T, want, got []*Goroutine) {
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
 		t.Fatalf("Goroutine mismatch (-want +got):\n%s", diff)
 	}
 }
 
 func compareStacks(t *testing.T, want, got *Stack) {
 	if diff := cmp.Diff(want, got); diff != "" {
-		t.Helper()
 		t.Fatalf("Stack mismatch (-want +got):\n%s", diff)
 	}
 }
@@ -574,14 +569,4 @@ func getSignature() *Signature {
 			},
 		},
 	}
-}
-
-// TestMain manages a temporary directory to build on first use ../cmd/panic
-// and clean up at the end.
-func TestMain(m *testing.M) {
-	flag.Parse()
-	if !testing.Verbose() {
-		log.SetOutput(io.Discard)
-	}
-	os.Exit(m.Run())
 }
