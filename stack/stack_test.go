@@ -18,6 +18,8 @@ import (
 	"log"
 	"math/bits"
 	"os"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -498,6 +500,17 @@ func ptr64(v uint64, name string) Arg {
 	return Arg{Value: v, Name: name, IsPtr: true}
 }
 
+// regabiArgs reports whether the toolchain passes arguments in registers on
+// runtime.GOARCH. ParseGOEXPERIMENT in $GOROOT/src/internal/buildcfg/exp.go
+// forces regabiargs on for these GOARCH values and off for the others.
+func regabiArgs() bool {
+	switch runtime.GOARCH {
+	case "amd64", "arm64", "loong64", "ppc64", "ppc64le", "riscv64", "s390x":
+		return true
+	}
+	return false
+}
+
 // newCCall returns a frame of code outside Go that a cgo symbolizer named f.
 func newCCall(f, s string, l int, pc uint64) Call {
 	c := Call{Func: Func{Complete: f, Name: f}, PC: pc}
@@ -542,29 +555,47 @@ func compareString(t *testing.T, want, got string) {
 func compareGoroutinesAnyPtr(t *testing.T, want, got []*Goroutine) {
 	if len(want) == len(got) {
 		for i, w := range want {
-			if g := got[i].Stack.Calls; len(w.Stack.Calls) == len(g) {
-				for j := range g {
-					zapAnyPtr(&w.Stack.Calls[j].Args, &g[j].Args)
-				}
-			}
+			zapAnyPtr(&w.Stack, &got[i].Stack)
 		}
 	}
 	compareGoroutines(t, want, got)
 }
 
-func zapAnyPtr(want, got *Args) {
-	if len(want.Values) != len(got.Values) {
+// zapAnyPtr sets to 0 each address in got that want expects as a pointer
+// without a value, in the argument values and in the processed text.
+func zapAnyPtr(want, got *Stack) {
+	if len(want.Calls) != len(got.Calls) {
 		return
 	}
-	for i := range got.Values {
-		w, g := &want.Values[i], &got.Values[i]
+	for i := range got.Calls {
+		a := &got.Calls[i].Args
+		for _, v := range zapAnyPtrValues(want.Calls[i].Args.Values, a.Values) {
+			re := regexp.MustCompile(`\b0x` + strconv.FormatUint(v, 16) + `\b`)
+			for j, p := range a.Processed {
+				a.Processed[j] = re.ReplaceAllLiteralString(p, "0x0")
+			}
+		}
+	}
+}
+
+// zapAnyPtrValues sets to 0 each address in got that want expects as a
+// pointer without a value, and returns the addresses.
+func zapAnyPtrValues(want, got []Arg) []uint64 {
+	if len(want) != len(got) {
+		return nil
+	}
+	var ptrs []uint64
+	for i := range got {
+		w, g := &want[i], &got[i]
 		if w.IsAggregate && g.IsAggregate {
-			zapAnyPtr(&w.Fields, &g.Fields)
+			ptrs = append(ptrs, zapAnyPtrValues(w.Fields.Values, g.Fields.Values)...)
 		}
 		if w.IsPtr && w.Value == 0 && g.IsPtr {
+			ptrs = append(ptrs, g.Value)
 			g.Value = 0
 		}
 	}
+	return ptrs
 }
 
 func compareGoroutines(t *testing.T, want, got []*Goroutine) {

@@ -14,7 +14,6 @@ import (
 	"go/build"
 	"io"
 	"maps"
-	"math/bits"
 	"os"
 	"os/exec"
 	"path"
@@ -3706,29 +3705,15 @@ func TestSnapshot(t *testing.T) {
 				return c
 			}
 
-			// For test case "negative int32".
-			negInt := uint64(4294967173)
-			negPtr := false
-			if bits.UintSize == 64 {
-				negInt = 828928688005
-				negPtr = true
-			}
-
 			type testCase struct {
 				name  string
 				input string
-				// Due to inlining, the stack trace may (it depends on tool chain version)
-				// not contain much information about the arguments and shows as elided.
-				// Non-pointer call may show an elided argument, while there was no
-				// argument listed before.
-				mayBeInlined bool
-				// archBlock lists the CPU architectures to skip this test case on.
+				// archBlock lists the GOARCH values to skip this row on: the row
+				// failed there with a 2022 toolchain in
+				// https://github.com/maruel/panicparse/issues/80.
 				//
-				// Many test are hard to parse in 32 bits. Eventually we should fix these
-				// but I don't have time for this.
-				//
-				// The list is based on https://github.com/maruel/panicparse/issues/80.
-				// I was able to locally reproduce amd64 and 386 but not the rest.
+				// TODO: Run the rows on each listed GOARCH with the pinned toolchain
+				// and remove each entry whose row passes.
 				archBlock goarchList
 				want      Stack
 			}
@@ -3745,8 +3730,6 @@ func TestSnapshot(t *testing.T) {
 						_ = a(3)
 						panic("ooh")
 					}`,
-					// The function became inlinable in go 1.17.
-					true,
 					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
 					Stack{
 						Calls: []Call{
@@ -3754,9 +3737,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 2}},
+										Values: []Arg{{IsPtr: true}, {Value: 2}},
 									}}},
-									Processed: []string{"string(0x2fffffff, len=2)"},
+									Processed: []string{"string(0x0, len=2)"},
 								},
 								"/root/main.go",
 								10),
@@ -3772,15 +3755,14 @@ func TestSnapshot(t *testing.T) {
 					func f(a func() string) {
 						panic(a())
 					}`,
-					true,
 					goarchList{"arm"},
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"func(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"func(0x0)"},
 								},
 								"/root/main.go",
 								6),
@@ -3796,7 +3778,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a ...func() string) {
 						panic(a[0]())
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -3804,9 +3785,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 1}, {Value: 1}},
+										Values: []Arg{{IsPtr: true}, {Value: 1}, {Value: 1}},
 									}}},
-									Processed: []string{"[]func(0x2fffffff len=1 cap=1)"},
+									Processed: []string{"[]func(0x0 len=1 cap=1)"},
 								},
 								"/root/main.go",
 								6),
@@ -3822,7 +3803,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a []interface{}) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -3830,9 +3810,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 5}, {Value: 7}},
+										Values: []Arg{{IsPtr: true}, {Value: 5}, {Value: 7}},
 									}}},
-									Processed: []string{"[]interface{}(0x2fffffff len=5 cap=7)"},
+									Processed: []string{"[]interface{}(0x0 len=5 cap=7)"},
 								},
 								"/root/main.go",
 								6),
@@ -3848,7 +3828,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a []int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -3856,9 +3835,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 5}, {Value: 7}},
+										Values: []Arg{{IsPtr: true}, {Value: 5}, {Value: 7}},
 									}}},
-									Processed: []string{"[]int(0x2fffffff len=5 cap=7)"},
+									Processed: []string{"[]int(0x0 len=5 cap=7)"},
 								},
 								"/root/main.go",
 								6),
@@ -3874,7 +3853,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a []interface{}) {
 						panic(a[0].(string))
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -3882,9 +3860,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 1}, {Value: 1}},
+										Values: []Arg{{IsPtr: true}, {Value: 1}, {Value: 1}},
 									}}},
-									Processed: []string{"[]interface{}(0x2fffffff len=1 cap=1)"},
+									Processed: []string{"[]interface{}(0x0 len=1 cap=1)"},
 								},
 								"/root/main.go",
 								6),
@@ -3900,15 +3878,14 @@ func TestSnapshot(t *testing.T) {
 					func f(a map[int]int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"map[int]int(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"map[int]int(0x0)"},
 								},
 								"/root/main.go",
 								6),
@@ -3924,15 +3901,14 @@ func TestSnapshot(t *testing.T) {
 					func f(a map[interface{}]interface{}) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"map[interface{}]interface{}(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"map[interface{}]interface{}(0x0)"},
 								},
 								"/root/main.go",
 								6),
@@ -3948,15 +3924,14 @@ func TestSnapshot(t *testing.T) {
 					func f(a chan int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"chan int(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"chan int(0x0)"},
 								},
 								"/root/main.go",
 								6),
@@ -3972,15 +3947,14 @@ func TestSnapshot(t *testing.T) {
 					func f(a chan interface{}) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"chan interface{}(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"chan interface{}(0x0)"},
 								},
 								"/root/main.go",
 								6),
@@ -3997,7 +3971,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a [1][1]int, m map[string][]int, r <-chan int, s chan<- int, p *[]T) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4006,14 +3979,14 @@ func TestSnapshot(t *testing.T) {
 								Args{
 									Values: []Arg{
 										{IsAggregate: true, Fields: Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 7}}}}}}},
-										{Value: pointer, IsPtr: true},
-										{Value: pointer, IsPtr: true},
-										{Value: pointer, IsPtr: true},
-										{Value: pointer, IsPtr: true},
+										{IsPtr: true},
+										{IsPtr: true},
+										{IsPtr: true},
+										{IsPtr: true},
 									},
 									Processed: []string{
-										"[1][1]int{[1]int{7}}", "map[string][]int(0x2fffffff)", "<-chan int(0x2fffffff)", "chan<- int(0x2fffffff)",
-										"*[]T(0x2fffffff)",
+										"[1][1]int{[1]int{7}}", "map[string][]int(0x0)", "<-chan int(0x0)", "chan<- int(0x0)",
+										"*[]T(0x0)",
 									},
 								},
 								"/root/main.go",
@@ -4032,7 +4005,6 @@ func TestSnapshot(t *testing.T) {
 					func f(l List[int], m Map[string, []int]) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4062,15 +4034,14 @@ func TestSnapshot(t *testing.T) {
 					func (g G[E]) f(n int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.G[...].f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
-									Processed: []string{"dict=0x2fffffff", "42"},
+									Values:    []Arg{{IsPtr: true}, {Value: 42}},
+									Processed: []string{"dict=0x0", "42"},
 								},
 								"/root/main.go",
 								7),
@@ -4087,15 +4058,14 @@ func TestSnapshot(t *testing.T) {
 					func (g *G[E]) f(n int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.(*G[...]).f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}},
-									Processed: []string{"dict=0x2fffffff", "42"},
+									Values:    []Arg{{IsPtr: true}, {Value: 42}},
+									Processed: []string{"dict=0x0", "42"},
 								},
 								"/root/main.go",
 								7),
@@ -4112,7 +4082,6 @@ func TestSnapshot(t *testing.T) {
 					func f(s struct{ a int }, a [N]int, fn func(int) string) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4142,7 +4111,6 @@ func TestSnapshot(t *testing.T) {
 					func (s S) f() {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4171,7 +4139,6 @@ func TestSnapshot(t *testing.T) {
 					func (v V) f(a struct{}, e E, z [0]int, c chan struct{}, m map[string]int, fn func(), n int, b struct{}) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4210,15 +4177,14 @@ func TestSnapshot(t *testing.T) {
 					func (s *S) f() {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.(*S).f",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
-									Processed: []string{"*S(0x2fffffff)"},
+									Values:    []Arg{{IsPtr: true}},
+									Processed: []string{"*S(0x0)"},
 								},
 								"/root/main.go",
 								8),
@@ -4233,7 +4199,6 @@ func TestSnapshot(t *testing.T) {
 					}
 					type V struct{ i int }
 					func (v V) f(a struct{}, n int) { panic("ooh") }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4262,7 +4227,6 @@ func TestSnapshot(t *testing.T) {
 					type A = T
 					func (a *A) g(n int) { a.f(n + 1) }
 					func (a A) f(n int) { panic("ooh") }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4280,8 +4244,8 @@ func TestSnapshot(t *testing.T) {
 							newCallSrc(
 								"main.(*T).g",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 41}},
-									Processed: []string{"*A(0x2fffffff)", "41"},
+									Values:    []Arg{{IsPtr: true}, {Value: 41}},
+									Processed: []string{"*A(0x0)", "41"},
 								},
 								"/root/main.go",
 								7),
@@ -4297,15 +4261,14 @@ func TestSnapshot(t *testing.T) {
 					type T struct{ i int }
 					type P = *T
 					func (p P) m(n int, ok bool) { panic("ooh") }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.(*T).m",
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}, {Value: 42}, {Value: 1}},
-									Processed: []string{"P(0x2fffffff)", "42", "true"},
+									Values:    []Arg{{IsPtr: true}, {Value: 42}, {Value: 1}},
+									Processed: []string{"P(0x0)", "42", "true"},
 								},
 								"/root/main.go",
 								7),
@@ -4319,7 +4282,6 @@ func TestSnapshot(t *testing.T) {
 						f(41)
 					}
 					func f(n int) { g("ooh", n+1) }; func g(s string, n int) { panic(s) }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4327,10 +4289,10 @@ func TestSnapshot(t *testing.T) {
 								"main.g",
 								Args{
 									Values: []Arg{
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
 										{Value: 42},
 									},
-									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+									Processed: []string{"string(0x0, len=3)", "42"},
 								},
 								"/root/main.go",
 								5),
@@ -4349,7 +4311,6 @@ func TestSnapshot(t *testing.T) {
 							panic(s)
 						}("ooh", 42)
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4357,10 +4318,10 @@ func TestSnapshot(t *testing.T) {
 								"main.f.func1",
 								Args{
 									Values: []Arg{
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
 										{Value: 42},
 									},
-									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+									Processed: []string{"string(0x0, len=3)", "42"},
 								},
 								"/root/main.go",
 								7),
@@ -4375,7 +4336,6 @@ func TestSnapshot(t *testing.T) {
 						f(9)
 					}
 					func f(b byte) { func(s string, n int) { panic(s) }("ooh", 42) }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4383,10 +4343,10 @@ func TestSnapshot(t *testing.T) {
 								"main.f.func1",
 								Args{
 									Values: []Arg{
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
 										{Value: 42},
 									},
-									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+									Processed: []string{"string(0x0, len=3)", "42"},
 								},
 								"/root/main.go",
 								5),
@@ -4401,7 +4361,6 @@ func TestSnapshot(t *testing.T) {
 						f(9)
 					}
 					func f(b byte) { func(n int) {}(1); func(s string, n int) { panic(s) }("ooh", 42) }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4409,7 +4368,7 @@ func TestSnapshot(t *testing.T) {
 								"main.f.func2",
 								Args{
 									Values: []Arg{
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
 										{Value: 42},
 									},
 								},
@@ -4428,7 +4387,6 @@ func TestSnapshot(t *testing.T) {
 					func f(s string) {
 						panic(s)
 					}`,
-					true,
 					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
 					Stack{
 						Calls: []Call{
@@ -4436,9 +4394,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}},
+										Values: []Arg{{IsPtr: true}, {Value: 3}},
 									}}},
-									Processed: []string{"string(0x2fffffff, len=3)"},
+									Processed: []string{"string(0x0, len=3)"},
 								},
 								"/root/main.go",
 								6),
@@ -4454,7 +4412,6 @@ func TestSnapshot(t *testing.T) {
 					func f(s string, i int) {
 						panic(s)
 					}`,
-					true,
 					goarchList{"arm", "arm64", "ppc64le", "riscv64"},
 					Stack{
 						Calls: []Call{
@@ -4463,11 +4420,11 @@ func TestSnapshot(t *testing.T) {
 								Args{
 									Values: []Arg{
 										{IsAggregate: true, Fields: Args{
-											Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}},
+											Values: []Arg{{IsPtr: true}, {Value: 3}},
 										}},
 										{Value: 42},
 									},
-									Processed: []string{"string(0x2fffffff, len=3)", "42"},
+									Processed: []string{"string(0x0, len=3)", "42"},
 								},
 								"/root/main.go",
 								6),
@@ -4483,7 +4440,6 @@ func TestSnapshot(t *testing.T) {
 					func f(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12 int, s13 interface{}) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4509,7 +4465,6 @@ func TestSnapshot(t *testing.T) {
 					func f(err error) {
 						panic(err.Error())
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4517,9 +4472,9 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
-										Values: []Arg{{Value: pointer, IsPtr: true}, {Value: pointer, IsPtr: true}},
+										Values: []Arg{{IsPtr: true}, {IsPtr: true}},
 									}}},
-									Processed: []string{"error{0x2fffffff, 0x2fffffff}"},
+									Processed: []string{"error{0x0, 0x0}"},
 								},
 								"/root/main.go",
 								7),
@@ -4536,8 +4491,7 @@ func TestSnapshot(t *testing.T) {
 					func f(error) {
 						panic("ooh")
 					}`,
-					true,
-					goarchList{"386", "arm", "arm64", "mipsle", "mips64le", "ppc64le", "riscv64", "s390x"},
+					goarchList{"arm", "arm64", "mipsle", "mips64le", "ppc64le", "riscv64", "s390x"},
 					Stack{
 						Calls: []Call{
 							newCallSrc(
@@ -4545,11 +4499,11 @@ func TestSnapshot(t *testing.T) {
 								Args{
 									Values: []Arg{{IsAggregate: true, Fields: Args{
 										Values: []Arg{
-											{Value: pointer, IsPtr: true},
-											{Value: pointer, IsPtr: true},
+											{IsPtr: true},
+											{IsPtr: true},
 										},
 									}}},
-									Processed: []string{"error{0x2fffffff, 0x2fffffff}"},
+									Processed: []string{"error{0x0, 0x0}"},
 								},
 								"/root/main.go",
 								7),
@@ -4565,16 +4519,14 @@ func TestSnapshot(t *testing.T) {
 					func f(v float32) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
-								// The value is NOT a pointer but floating point encoding is not
-								// deterministic.
+								// The pointer guess takes the bits of 0.5 for an address.
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Values:    []Arg{{Value: 0x3f000000, IsPtr: true}},
 									Processed: []string{"0.5"},
 								},
 								"/root/main.go",
@@ -4591,16 +4543,13 @@ func TestSnapshot(t *testing.T) {
 					func f(v float64) {
 						panic("ooh")
 					}`,
-					true,
-					goarchList{"386", "arm", "mipsle"},
+					goarchList{"arm", "mipsle"},
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
-								// The value is NOT a pointer but floating point encoding is not
-								// deterministic.
 								Args{
-									Values:    []Arg{{Value: pointer, IsPtr: true}},
+									Values:    []Arg{ptr64(0x3fe0000000000000, "")},
 									Processed: []string{"0.5"},
 								},
 								"/root/main.go",
@@ -4617,7 +4566,6 @@ func TestSnapshot(t *testing.T) {
 					func f(v uint) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4641,14 +4589,13 @@ func TestSnapshot(t *testing.T) {
 					func f(v int32) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
 							newCallSrc(
 								"main.f",
 								Args{
-									Values:    []Arg{{Value: negInt, IsPtr: negPtr}},
+									Values:    []Arg{ptr64(0xffffff85, "")},
 									Processed: []string{"-123"},
 								},
 								"/root/main.go",
@@ -4665,7 +4612,6 @@ func TestSnapshot(t *testing.T) {
 					func f(v2 [3]byte) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4697,7 +4643,6 @@ func TestSnapshot(t *testing.T) {
 					type b struct{ c }
 					type c struct{ d }
 					type d struct{ i int }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4734,7 +4679,6 @@ func TestSnapshot(t *testing.T) {
 					type c struct{ d }
 					type d struct{ e }
 					type e struct{ i int }`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4771,7 +4715,6 @@ func TestSnapshot(t *testing.T) {
 					func f(i I, b B, x F) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4801,7 +4744,6 @@ func TestSnapshot(t *testing.T) {
 					func f(m M) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4811,10 +4753,10 @@ func TestSnapshot(t *testing.T) {
 									Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{
 										{Value: 42},
 										{Value: 1},
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
 										ptr64(0x3ff8000000000000, ""),
 									}}}},
-									Processed: []string{"M{42, true, string(0x2fffffff, len=3), 1.5}"},
+									Processed: []string{"M{42, true, string(0x0, len=3), 1.5}"},
 								},
 								"/root/main.go",
 								12),
@@ -4840,7 +4782,6 @@ func TestSnapshot(t *testing.T) {
 					func f(o Out, e Emb, a [2]int) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4876,7 +4817,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a [2]P) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4903,7 +4843,6 @@ func TestSnapshot(t *testing.T) {
 					func f(a complex128, b complex64, err error) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4937,7 +4876,6 @@ func TestSnapshot(t *testing.T) {
 					func f(s S, l L) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4945,10 +4883,10 @@ func TestSnapshot(t *testing.T) {
 								"main.f",
 								Args{
 									Values: []Arg{
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
-										{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 2}, {Value: 2}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 3}}}},
+										{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {Value: 2}, {Value: 2}}}},
 									},
-									Processed: []string{"S(0x2fffffff, len=3)", "L(0x2fffffff len=2 cap=2)"},
+									Processed: []string{"S(0x0, len=3)", "L(0x0 len=2 cap=2)"},
 								},
 								"/root/main.go",
 								8),
@@ -4965,7 +4903,6 @@ func TestSnapshot(t *testing.T) {
 					func f(d time.Duration) {
 						panic("ooh")
 					}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -4983,7 +4920,8 @@ func TestSnapshot(t *testing.T) {
 				},
 				{
 					"argument offsets partially too large",
-					`func main() {
+					`import "unsafe"
+					func main() {
 						f(a{b{c{d{e{}}}}}, 13, []int{14, 15})
 					}
 					func f(v a, i int, s []int) {
@@ -4993,9 +4931,10 @@ func TestSnapshot(t *testing.T) {
 					type b struct{ c }
 					type c struct{ d }
 					type d struct{ e }
-					type e struct{ i [27]int }`,
-					true,
-					goarchList{"386", "arm", "mipsle"},
+					// The traceback records no argument offset at or above
+					// 0xf0; the capacity of s is the first word at 0xf0.
+					type e struct{ i [0xf0 - 3*unsafe.Sizeof(0)]byte }`,
+					goarchList{"arm", "mipsle"},
 					Stack{
 						Calls: []Call{
 							newCallSrc(
@@ -5016,17 +4955,17 @@ func TestSnapshot(t *testing.T) {
 										{Value: 13},
 										{IsAggregate: true, Fields: Args{
 											Values: []Arg{
-												{Value: pointer, IsPtr: true},
+												{IsPtr: true},
 												{Value: 2},
 												{IsOffsetTooLarge: true},
 											},
 										}},
 									},
-									Processed: []string{"a{...}", "13", "[]int(0x2fffffff len=2 cap=_)"},
+									Processed: []string{"a{...}", "13", "[]int(0x0 len=2 cap=_)"},
 								},
 								"/root/main.go",
-								6),
-							newCallSrc("main.main", Args{}, "/root/main.go", 3),
+								7),
+							newCallSrc("main.main", Args{}, "/root/main.go", 4),
 						},
 					},
 				},
@@ -5042,9 +4981,10 @@ func TestSnapshot(t *testing.T) {
 					type b struct{ c }
 					type c struct{ d }
 					type d struct{ e }
-					type e struct{ i [30]int }`,
-					true,
-					goarchList{"386", "arm", "mipsle"},
+					// The traceback records no argument offset at or above
+					// 0xf0; i is the first word at 0xf0.
+					type e struct{ i [0xf0]byte }`,
+					goarchList{"arm", "mipsle"},
 					Stack{
 						Calls: []Call{
 							newCallSrc(
@@ -5089,7 +5029,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs1(a, b, c, d, e int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5121,7 +5060,6 @@ func TestSnapshot(t *testing.T) {
 						}, _ [0]int, d [3]byte) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5168,7 +5106,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs3(x [3]byte, a, b, c int, y [3]byte) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5210,7 +5147,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs4(a bool, x [1][1][1][1][1][1][1][1][1][1]int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5256,7 +5192,6 @@ func TestSnapshot(t *testing.T) {
 						}, _, _, _, _, _, _, _, _, _, _, _, _ [0]int) {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5297,7 +5232,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs6a(a, b, c, d, e, f, g, h, i, j int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5324,7 +5258,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs6b(a, b, c, d, e, f, g, h, i, j, k int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5352,7 +5285,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs7a(a [10]int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5381,7 +5313,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs7b(a [11]int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5411,7 +5342,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs7c(a [10]int, b int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5441,7 +5371,6 @@ func TestSnapshot(t *testing.T) {
 						func testTracebackArgs7d(a [11]int, b int) int {
 							panic("ooh")
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5476,7 +5405,6 @@ func TestSnapshot(t *testing.T) {
 							a, b, c, d, e, f, g, h int
 							i                      [2]int
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5512,7 +5440,6 @@ func TestSnapshot(t *testing.T) {
 							a, b, c, d, e, f, g, h int
 							i                      [3]int
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5550,7 +5477,6 @@ func TestSnapshot(t *testing.T) {
 							i                      [2]int
 							j                      int
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5588,7 +5514,6 @@ func TestSnapshot(t *testing.T) {
 							i                      [3]int
 							j                      int
 						}`,
-					true,
 					allPlatforms,
 					Stack{
 						Calls: []Call{
@@ -5659,24 +5584,7 @@ func TestSnapshot(t *testing.T) {
 						}
 					}
 
-					// Run the command up to twice.
-
-					// Only disable inlining if necessary.
-					disableInline := line.mayBeInlined
-					content := getCrash(t, main, disableInline)
-					t.Log("First")
-					// Warning: this function modifies want.
-					testAugmentCommon(t, content, false, line.want)
-
-					// If inlining was disabled, try a second time but zap things out.
-					if disableInline {
-						for j := range line.want.Calls {
-							line.want.Calls[j].Args.Processed = nil
-						}
-						content := getCrash(t, main, false)
-						t.Log("Second")
-						testAugmentCommon(t, content, line.mayBeInlined, line.want)
-					}
+					testAugmentCommon(t, getCrash(t, main), line.want)
 				})
 			}
 			// A type declared in another file of the package and in another package
@@ -5708,7 +5616,7 @@ func main() {
 					// The package name differs from the last element of the import path.
 					"go-other/e.go": "package other\n\ntype E int\n",
 				})
-				content := getCrash(t, root+string(filepath.Separator)+".", true)
+				content := getCrash(t, root+string(filepath.Separator)+".")
 				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
 				if err != nil || s == nil {
 					t.Fatalf("parse panic: %v\n%s", err, content)
@@ -5741,7 +5649,7 @@ func main() {
 				if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				content := getCrash(t, main, true)
+				content := getCrash(t, main)
 				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
 				if err != nil || s == nil {
 					t.Fatalf("parse panic: %v\n%s", err, content)
@@ -5780,7 +5688,7 @@ func main() {
 				if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				content := getCrash(t, main, true)
+				content := getCrash(t, main)
 				s, _, err := ScanSnapshot(bytes.NewReader(content), &bytes.Buffer{}, defaultOpts())
 				if err != nil || s == nil {
 					t.Fatalf("parse generic method panic: %v\n%s", err, content)
@@ -6608,10 +6516,10 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	if b.String() != "GOTRACEBACK=all\npanic: 42\n\n" {
 		t.Fatalf("output: %q", b.String())
 	}
-	// The register ABI prints the spilled receiver as inaccurate; 386 passes it
-	// on the stack and prints the pointer.
+	// The register ABI prints the spilled receiver as inaccurate; the stack ABI
+	// prints the pointer.
 	recv := Arg{Value: 1, IsInaccurate: true}
-	if runtime.GOARCH == "386" {
+	if !regabiArgs() {
 		recv = Arg{IsPtr: true}
 	}
 	want := []*Goroutine{
@@ -6860,9 +6768,10 @@ type goarchList []string
 var allPlatforms goarchList
 
 const pointer uint64 = 0x2fffffff
-const pointerStr = "0x2fffffff"
 
-func testAugmentCommon(t *testing.T, content []byte, mayBeInlined bool, want Stack) {
+// testAugmentCommon compares the first goroutine of the snapshot in content to
+// want, where an expected pointer without a value matches any address.
+func testAugmentCommon(t *testing.T, content []byte, want Stack) {
 	// Analyze it.
 	prefix := bytes.Buffer{}
 	s, suffix, err := ScanSnapshot(bytes.NewBuffer(content), &prefix, defaultOpts())
@@ -6881,21 +6790,7 @@ func testAugmentCommon(t *testing.T, content []byte, mayBeInlined bool, want Sta
 		t.Errorf("augment() returned %v", err)
 	}
 	got := s.Goroutines[0].Stack
-	zapPointers(&want, &got)
-
-	// With a non-pointer method, elided argument can be shown. It's only for
-	// test case "non-pointer method".
-	if mayBeInlined {
-		for j := range got.Calls {
-			if !want.Calls[j].Args.Elided {
-				got.Calls[j].Args.Elided = false
-			}
-			if got.Calls[j].Args.Values == nil {
-				want.Calls[j].Args.Values = nil
-			}
-		}
-	}
-
+	zapAnyPtr(&want, &got)
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Logf("Different (-want +got):\n%s", diff)
 		t.Logf("Output:\n%s", content)
@@ -6915,14 +6810,10 @@ func overrideEnv(env []string, key, value string) []string {
 }
 
 // getCrash returns the output of "go run main", a file or a package directory,
-// run in the directory of main.
-func getCrash(t *testing.T, main string, disableInline bool) []byte {
-	args := []string{"run"}
-	if disableInline {
-		// Disable both optimization (-N) and inlining (-l).
-		args = append(args, "-gcflags", "-N -l")
-	}
-	cmd := exec.CommandContext(t.Context(), "go", append(args, main)...)
+// built without optimization (-N) or inlining (-l) so that each frame prints
+// its arguments, run in the directory of main.
+func getCrash(t *testing.T, main string) []byte {
+	cmd := exec.CommandContext(t.Context(), "go", "run", "-gcflags", "-N -l", main)
 	cmd.Dir = filepath.Dir(main)
 	cmd.Env = overrideEnv(os.Environ(), "GOTRACEBACK", "all")
 	out, err := cmd.CombinedOutput()
@@ -6930,42 +6821,6 @@ func getCrash(t *testing.T, main string, disableInline bool) []byte {
 		t.Fatal("expected error since this is supposed to crash")
 	}
 	return out
-}
-
-// zapPointers zaps out pointers in got.
-func zapPointers(want, got *Stack) {
-	for i := range got.Calls {
-		if i >= len(want.Calls) {
-			// When using GOTRACEBACK=2, it'll include runtime.main() and
-			// runtime.goexit(). Ignore these since they could be changed in a future
-			// version.
-			got.Calls = got.Calls[:len(want.Calls)]
-			break
-		}
-		gotArgs := got.Calls[i].Args
-		ptrsToReplace := zapPointersInArgs(want.Calls[i].Args, gotArgs)
-		for _, ptr := range ptrsToReplace {
-			for k := range gotArgs.Processed {
-				gotArgs.Processed[k] = strings.ReplaceAll(gotArgs.Processed[k], ptr, pointerStr)
-			}
-		}
-	}
-}
-
-func zapPointersInArgs(want, got Args) (ptrs []string) {
-	for j := range got.Values {
-		if j >= len(want.Values) {
-			break
-		}
-		if want.Values[j].IsAggregate && got.Values[j].IsAggregate {
-			ptrs = append(ptrs, zapPointersInArgs(want.Values[j].Fields, got.Values[j].Fields)...)
-		} else if want.Values[j].IsPtr && got.Values[j].IsPtr {
-			// Record the existing pointer value and then replace.
-			ptrs = append(ptrs, fmt.Sprintf("0x%x", got.Values[j].Value))
-			got.Values[j].Value = want.Values[j].Value
-		}
-	}
-	return ptrs
 }
 
 func compareBuckets(t *testing.T, want, got []*Bucket) {
