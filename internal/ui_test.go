@@ -128,10 +128,16 @@ func TestGoroutineHeader(t *testing.T) {
 
 func TestStackLines(t *testing.T) {
 	t.Parallel()
+	asm := newCallLocal("runtime.asmcgocall", stack.Args{}, "/goroot/src/runtime/asm_amd64.s", 970)
+	asm.Func = stack.Func{Complete: "runtime.asmcgocall", Name: "runtime.asmcgocall"}
+	asm.PC = 0x47e043
 	s := &stack.Signature{
 		State: "idle",
 		Stack: stack.Stack{
 			Calls: []stack.Call{
+				{PC: 0x485981},
+				{Func: stack.Func{Complete: "clock_nanosleep", Name: "clock_nanosleep"}, PC: 0x703ac533bb79},
+				asm,
 				newCallLocal(
 					"runtime.Epollwait",
 					stack.Args{
@@ -177,6 +183,9 @@ func TestStackLines(t *testing.T) {
 	}
 	// When printing, it prints the remote path, not the transposed local path.
 	want := "" +
+		"    E           F           Hnon-Go functionR pc=0x485981A\n" +
+		"    E           F           Hclock_nanosleepR pc=0x703ac533bb79A\n" +
+		"    E           F/goroot/src/runtime/asm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
 		"    Eruntime    F/goroot/src/runtime/sys_linux_amd64.s:400 QEpollwaitR(4, 0x7fff671c7118, 0xffffffff00000080, 0, 0xffffffff0028c1be, 0, 0, 0, 0, 0, ...)A\n" +
 		"    Eruntime    F/goroot/src/runtime/netpoll_epoll.go:68 PnetpollR(0x901b01, 0)A\n" +
 		"    Emain       F/home/user/go/src/main.go:1472 GMainR(0xc208012000)A\n" +
@@ -185,6 +194,9 @@ func TestStackLines(t *testing.T) {
 		"    (...)\n"
 	compareString(t, want, testPalette.StackLines(s, 10, 10, fullPath))
 	want = "" +
+		"    E           F           Hnon-Go functionR pc=0x485981A\n" +
+		"    E           F           Hclock_nanosleepR pc=0x703ac533bb79A\n" +
+		"    E           Fasm_amd64.s:970 Pruntime.asmcgocallR pc=0x47e043A\n" +
 		"    Eruntime    Fsys_linux_amd64.s:400 QEpollwaitR(4, 0x7fff671c7118, 0xffffffff00000080, 0, 0xffffffff0028c1be, 0, 0, 0, 0, 0, ...)A\n" +
 		"    Eruntime    Fnetpoll_epoll.go:68 PnetpollR(0x901b01, 0)A\n" +
 		"    Emain       Fmain.go:1472 GMainR(0xc208012000)A\n" +

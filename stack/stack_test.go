@@ -486,13 +486,20 @@ func newCall(f string, a Args, s string, l int) Call {
 	return c
 }
 
-// ptr64 returns the argument v as parsed on a 64-bit host, or as parsed on a
-// 32-bit host, where v is above the pointer range.
-func ptr64(v uint64) Arg {
+// ptr64 returns the argument v named name as parsed on a 64-bit host, or as
+// parsed on a 32-bit host, where v is above the pointer range.
+func ptr64(v uint64, name string) Arg {
 	if strconv.IntSize == 32 {
 		return Arg{Value: v}
 	}
-	return Arg{Value: v, IsPtr: true}
+	return Arg{Value: v, Name: name, IsPtr: true}
+}
+
+// newCCall returns a frame of code outside Go that a cgo symbolizer named f.
+func newCCall(f, s string, l int, pc uint64) Call {
+	c := Call{Func: Func{Complete: f, Name: f}, PC: pc}
+	c.init(s, l)
+	return c
 }
 
 func newCallLocal(f string, a Args, s string, l int) Call {

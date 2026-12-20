@@ -714,6 +714,795 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 			},
 		},
 
+		// Captured from a cgo program crashing in C with a cgo traceback and no
+		// symbolizer registered with runtime.SetCgoTraceback.
+		{
+			name: "CgoNoSymbolizer",
+			in: []string{
+				"SIGSEGV: segmentation violation",
+				"PC=0x485c3e m=0 sigcode=1 addr=0x0",
+				"signal arrived during cgo execution",
+				"",
+				"goroutine 1 gp=0x1e3b459581e0 m=0 mp=0x5597a0 [syscall]:",
+				"non-Go function at pc=0x485981",
+				"non-Go function at pc=0x485a47",
+				"non-Go function at pc=0x486245",
+				"non-Go function at pc=0x78aff7a95d6f",
+				"non-Go function at pc=0x485c3e",
+				"non-Go function at pc=0x485c5b",
+				"non-Go function at pc=0x485874",
+				"non-Go function at pc=0x47e043",
+				"runtime.cgocall(0x48584b, 0x1e3b459fbe88)",
+				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x1e3b459fbe60 sp=0x1e3b459fbe28 pc=0x4777ab",
+				"main._Cfunc_crashC(0x1)",
+				"\t_cgo_gotypes.go:82 +0x45 fp=0x1e3b459fbe88 sp=0x1e3b459fbe60 pc=0x485425",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7 fp=0x1e3b459fbeb8 sp=0x1e3b459fbe88 pc=0x4855c7",
+				"runtime.main()",
+				"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x1e3b459fbfe0 sp=0x1e3b459fbeb8 pc=0x447b27",
+				"runtime.goexit({})",
+				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x1e3b459fbfe8 sp=0x1e3b459fbfe0 pc=0x47e2a1",
+				"",
+			},
+			prefix: "SIGSEGV: segmentation violation\nPC=0x485c3e m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "syscall",
+					Stack: Stack{
+						Calls: []Call{
+							{PC: 0x485981},
+							{PC: 0x485a47},
+							{PC: 0x486245},
+							{PC: 0x78aff7a95d6f},
+							{PC: 0x485c3e},
+							{PC: 0x485c5b},
+							{PC: 0x485874},
+							{PC: 0x47e043},
+							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48584b, IsPtr: true}, ptr64(0x1e3b459fbe88, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+							newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 1}}}, "_cgo_gotypes.go", 82),
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
+							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// Captured from a goroutine blocked in a Go function called from C, with
+		// a cgo context and traceback and no symbolizer.
+		{
+			name: "CgoNoSymbolizerCallback",
+			in: []string{
+				"goroutine 7 [sleep, locked to thread]:",
+				"time.Sleep(0x174876e800)",
+				"\t/goroot/src/runtime/time.go:368 +0x165",
+				"main.goBlock(...)",
+				"\t/src/cgprobe/main.go:32",
+				"non-Go function at pc=0x485ce7",
+				"non-Go function at pc=0x48615e",
+				"non-Go function at pc=0x485a29",
+				"non-Go function at pc=0x485f9e",
+				"non-Go function at pc=0x485faa",
+				"non-Go function at pc=0x485b0b",
+				"non-Go function at pc=0x47e043",
+				"main._Cfunc_callBlock()",
+				"\t_cgo_gotypes.go:62 +0x3a",
+				"created by main.main in goroutine 1",
+				"\t/src/cgprobe/main.go:59 +0x1d9",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State:  "sleep",
+					Locked: true,
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 59)},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
+							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 32),
+							{PC: 0x485ce7},
+							{PC: 0x48615e},
+							{PC: 0x485a29},
+							{PC: 0x485f9e},
+							{PC: 0x485faa},
+							{PC: 0x485b0b},
+							{PC: 0x47e043},
+							newCall("main._Cfunc_callBlock", Args{}, "_cgo_gotypes.go", 62),
+						},
+					},
+					ID:        7,
+					CreatorID: 1,
+					First:     true,
+				},
+			},
+		},
+
+		// Captured from a cgo program crashing in C called from Go called from C,
+		// with a cgo context, traceback and a symbolizer that returns some names
+		// with parentheses, as the runtime asks a symbolizer to.
+		{
+			name: "CgoSymbolizer",
+			in: []string{
+				"SIGSEGV: segmentation violation",
+				"PC=0x4865e5 m=0 sigcode=1 addr=0x0",
+				"signal arrived during cgo execution",
+				"",
+				"goroutine 1 gp=0x365e2c0181e0 m=0 mp=0x55b840 [syscall, locked to thread]:",
+				"collect",
+				"\t/src/cgprobe/c.c:54 pc=0x486310",
+				"cgTraceback",
+				"\t/src/cgprobe/c.c:73 pc=0x4863d6",
+				"x_cgo_callers",
+				"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
+				"non-Go function",
+				"\tpc=0x79cad0101d6f",
+				"ns::bar()",
+				"\t/src/cgprobe/c.c:115 pc=0x4865e5",
+				"ns::foo(int)",
+				"\t/src/cgprobe/c.c:116 pc=0x486602",
+				"_cgo_02303fd3a117_Cfunc_crashC",
+				"\t/tmp/go-build/cgo-gcc-prolog:96 pc=0x486164",
+				"runtime.asmcgocall",
+				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+				"runtime.cgocall(0x48613b, 0x365e2c0bbcb0)",
+				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x365e2c0bbc88 sp=0x365e2c0bbc50 pc=0x4777ab",
+				"main._Cfunc_crashC(0x2)",
+				"\t_cgo_gotypes.go:106 +0x45 fp=0x365e2c0bbcb0 sp=0x365e2c0bbc88 pc=0x485a05",
+				"main.goCrash(...)",
+				"\t/src/cgprobe/main.go:38",
+				"_cgoexp_02303fd3a117_goCrash(0x0?)",
+				"\t_cgo_gotypes.go:151 +0x1b fp=0x365e2c0bbcd0 sp=0x365e2c0bbcb0 pc=0x485f1b",
+				"runtime.cgocallbackg1(0x485f00, 0x7ffe88df7387, 0x22e4090)",
+				"\t/goroot/src/runtime/cgocall.go:474 +0x2f5 fp=0x365e2c0bbd88 sp=0x365e2c0bbcd0 pc=0x413415",
+				"runtime.cgocallbackg(0x485f00, 0x7ffe88df7387, 0x22e4090)",
+				"\t/goroot/src/runtime/cgocall.go:362 +0x12c fp=0x365e2c0bbdf0 sp=0x365e2c0bbd88 pc=0x41304c",
+				"runtime.cgocallback(0x365e2c0bbe50, 0x4777d5, 0x4860ef)",
+				"\t/goroot/src/runtime/asm_amd64.s:1130 +0xc5 fp=0x365e2c0bbe18 sp=0x365e2c0bbdf0 pc=0x47e245",
+				"cgContext",
+				"\t/src/cgprobe/c.c:63 pc=0x486376",
+				"_cgo_wait_runtime_init_done",
+				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
+				"goCrash",
+				"\t/tmp/go-build/_cgo_export.c:60 pc=0x486055",
+				"operator()(int) const",
+				"\t/src/cgprobe/c.c:130 pc=0x48665d",
+				"f(char const*, ...)",
+				"\t/src/cgprobe/c.c:131 pc=0x486669",
+				"_cgo_02303fd3a117_Cfunc_callCrash",
+				"\t/tmp/go-build/cgo-gcc-prolog:57 pc=0x4860ff",
+				"runtime.asmcgocall",
+				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+				"runtime.systemstack_switch()",
+				"\t/goroot/src/runtime/asm_amd64.s:481 +0x8 fp=0x365e2c0bbe28 sp=0x365e2c0bbe18 pc=0x47c848",
+				"runtime.cgocall(0x4860ef, 0x365e2c0bbe88)",
+				"\t/goroot/src/runtime/cgocall.go:185 +0x75 fp=0x365e2c0bbe60 sp=0x365e2c0bbe28 pc=0x4777d5",
+				"main._Cfunc_callCrash()",
+				"\t_cgo_gotypes.go:73 +0x3a fp=0x365e2c0bbe88 sp=0x365e2c0bbe60 pc=0x48589a",
+				"main.main()",
+				"\t/src/cgprobe/main.go:72 +0x190 fp=0x365e2c0bbeb8 sp=0x365e2c0bbe88 pc=0x485cb0",
+				"runtime.main()",
+				"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x365e2c0bbfe0 sp=0x365e2c0bbeb8 pc=0x447b27",
+				"runtime.goexit({})",
+				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x365e2c0bbfe8 sp=0x365e2c0bbfe0 pc=0x47e381",
+				"",
+			},
+			prefix: "SIGSEGV: segmentation violation\nPC=0x4865e5 m=0 sigcode=1 addr=0x0\nsignal arrived during cgo execution\n\n",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State:  "syscall",
+					Locked: true,
+					Stack: Stack{
+						Calls: []Call{
+							newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
+							newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
+							newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
+							{PC: 0x79cad0101d6f},
+							newCCall("ns::bar()", "/src/cgprobe/c.c", 115, 0x4865e5),
+							newCCall("ns::foo(int)", "/src/cgprobe/c.c", 116, 0x486602),
+							newCCall("_cgo_02303fd3a117_Cfunc_crashC", "/tmp/go-build/cgo-gcc-prolog", 96, 0x486164),
+							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x48613b, IsPtr: true}, ptr64(0x365e2c0bbcb0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+							newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 2}}}, "_cgo_gotypes.go", 106),
+							newCall("main.goCrash", Args{Elided: true}, "/src/cgprobe/main.go", 38),
+							newCall("_cgoexp_02303fd3a117_goCrash", Args{Values: []Arg{{IsInaccurate: true}}}, "_cgo_gotypes.go", 151),
+							newCall("runtime.cgocallbackg1", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 474),
+							newCall("runtime.cgocallbackg", Args{Values: []Arg{{Value: 0x485f00, Name: "#1", IsPtr: true}, ptr64(0x7ffe88df7387, "#4"), {Value: 0x22e4090, Name: "#3", IsPtr: true}}}, "/goroot/src/runtime/cgocall.go", 362),
+							newCall("runtime.cgocallback", Args{Values: []Arg{ptr64(0x365e2c0bbe50, ""), {Value: 0x4777d5, IsPtr: true}, {Value: 0x4860ef, Name: "#2", IsPtr: true}}}, "/goroot/src/runtime/asm_amd64.s", 1130),
+							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
+							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
+							newCCall("goCrash", "/tmp/go-build/_cgo_export.c", 60, 0x486055),
+							newCCall("operator()(int) const", "/src/cgprobe/c.c", 130, 0x48665d),
+							newCCall("f(char const*, ...)", "/src/cgprobe/c.c", 131, 0x486669),
+							newCCall("_cgo_02303fd3a117_Cfunc_callCrash", "/tmp/go-build/cgo-gcc-prolog", 57, 0x4860ff),
+							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+							newCall("runtime.systemstack_switch", Args{}, "/goroot/src/runtime/asm_amd64.s", 481),
+							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x4860ef, Name: "#2", IsPtr: true}, ptr64(0x365e2c0bbe88, "")}}, "/goroot/src/runtime/cgocall.go", 185),
+							newCall("main._Cfunc_callCrash", Args{}, "_cgo_gotypes.go", 73),
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 72),
+							newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
+							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// Captured: a name that looks like a Go call, and one with "(...)".
+		{
+			name: "CgoSymbolizerGoLookingName",
+			in: []string{
+				"goroutine 20 gp=0x31c538114b40 m=0 mp=0x55b840 [syscall]:",
+				"collect",
+				"\t/src/cgprobe/c.c:54 pc=0x486310",
+				"cgTraceback",
+				"\t/src/cgprobe/c.c:73 pc=0x4863d6",
+				"x_cgo_callers",
+				"\t/_/GOROOT/src/runtime/cgo/gcc_traceback.c:43 pc=0x486c65",
+				"non-Go function",
+				"\tpc=0x723a3310cd6f",
+				"non-Go function",
+				"\tpc=0x723a331675ae",
+				"non-Go function",
+				"\tpc=0x723a3315c227",
+				"clock_nanosleep",
+				"\tpc=0x723a331a8b79",
+				"nanosleep",
+				"\tpc=0x723a331b3f72",
+				"sleep",
+				"\tpc=0x723a331c5867",
+				"pkg.F(0x1, 0x2)",
+				"\t/src/cgprobe/c.c:118 pc=0x486615",
+				"g(...)",
+				"\t/src/cgprobe/c.c:119 pc=0x486621",
+				"_cgo_02303fd3a117_Cfunc_sleepC",
+				"\t/tmp/go-build/cgo-gcc-prolog:108 pc=0x486192",
+				"runtime.asmcgocall",
+				"\t/goroot/src/runtime/asm_amd64.s:970 pc=0x47e123",
+				"runtime.cgocall(0x486182, 0x31c5380d57d0)",
+				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x31c5380d57a8 sp=0x31c5380d5770 pc=0x4777ab",
+				"main._Cfunc_sleepC()",
+				"\t_cgo_gotypes.go:119 +0x3a fp=0x31c5380d57d0 sp=0x31c5380d57a8 pc=0x485a9a",
+				"main.main.gowrap2()",
+				"\t/src/cgprobe/main.go:61 +0xf fp=0x31c5380d57e0 sp=0x31c5380d57d0 pc=0x485e0f",
+				"runtime.goexit({})",
+				"\t/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0x31c5380d57e8 sp=0x31c5380d57e0 pc=0x47e381",
+				"created by main.main in goroutine 1",
+				"\t/src/cgprobe/main.go:61 +0x131",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State: "syscall",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 61)},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCCall("collect", "/src/cgprobe/c.c", 54, 0x486310),
+							newCCall("cgTraceback", "/src/cgprobe/c.c", 73, 0x4863d6),
+							newCCall("x_cgo_callers", "/_/GOROOT/src/runtime/cgo/gcc_traceback.c", 43, 0x486c65),
+							{PC: 0x723a3310cd6f},
+							{PC: 0x723a331675ae},
+							{PC: 0x723a3315c227},
+							newCCall("clock_nanosleep", "", 0, 0x723a331a8b79),
+							newCCall("nanosleep", "", 0, 0x723a331b3f72),
+							newCCall("sleep", "", 0, 0x723a331c5867),
+							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 118, 0x486615),
+							newCCall("g(...)", "/src/cgprobe/c.c", 119, 0x486621),
+							newCCall("_cgo_02303fd3a117_Cfunc_sleepC", "/tmp/go-build/cgo-gcc-prolog", 108, 0x486192),
+							newCCall("runtime.asmcgocall", "/goroot/src/runtime/asm_amd64.s", 970, 0x47e123),
+							newCall("runtime.cgocall", Args{Values: []Arg{{Value: 0x486182, IsPtr: true}, ptr64(0x31c5380d57d0, "")}}, "/goroot/src/runtime/cgocall.go", 167),
+							newCall("main._Cfunc_sleepC", Args{}, "_cgo_gotypes.go", 119),
+							newCall("main.main.gowrap2", Args{}, "/src/cgprobe/main.go", 61),
+							newCall("runtime.goexit", Args{Values: []Arg{{IsAggregate: true}}}, "/goroot/src/runtime/asm_amd64.s", 1264),
+						},
+					},
+					ID:        20,
+					CreatorID: 1,
+					First:     true,
+				},
+			},
+		},
+
+		// Captured: C frames end a goroutine on a thread created in C, before the
+		// next goroutine header.
+		{
+			name: "CgoSymbolizerLastBeforeHeader",
+			in: []string{
+				"goroutine 17 [sleep, locked to thread]:",
+				"time.Sleep(0x174876e800)",
+				"\t/goroot/src/runtime/time.go:368 +0x165",
+				"main.goBlock(...)",
+				"\t/src/cgprobe/main.go:33",
+				"cgContext",
+				"\t/src/cgprobe/c.c:63 pc=0x4863d6",
+				"_cgo_wait_runtime_init_done",
+				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48689e",
+				"goBlock",
+				"\t/tmp/go-build/_cgo_export.c:44 pc=0x486069",
+				"pkg.F(0x1, 0x2)",
+				"\t/src/cgprobe/c.c:134 pc=0x4866dd",
+				"non-Go function",
+				"\tpc=0x740d85dd873a",
+				"non-Go function",
+				"\tpc=0x740d85e564f7",
+				"non-Go function",
+				"\tpc=0xffffffffffffffff",
+				"",
+				"goroutine 19 [sleep]:",
+				"time.Sleep(0x174876e800)",
+				"\t/goroot/src/runtime/time.go:368 +0x165",
+				"created by main.main in goroutine 1",
+				"\t/src/cgprobe/main.go:70 +0x235",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State:  "sleep",
+					Locked: true,
+					Stack: Stack{
+						Calls: []Call{
+							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
+							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x4863d6),
+							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48689e),
+							newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486069),
+							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x4866dd),
+							{PC: 0x740d85dd873a},
+							{PC: 0x740d85e564f7},
+							{PC: 0xffffffffffffffff},
+						},
+					},
+					ID:    17,
+					First: true,
+				},
+				{
+					State: "sleep",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 70)},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "#1")}}, "/goroot/src/runtime/time.go", 368),
+						},
+					},
+					ID:        19,
+					CreatorID: 1,
+				},
+			},
+		},
+
+		// Captured: C frames end the input.
+		{
+			name: "CgoSymbolizerLastBeforeEnd",
+			in: []string{
+				"goroutine 17 [sleep, locked to thread]:",
+				"time.Sleep(0x174876e800)",
+				"\t/goroot/src/runtime/time.go:368 +0x165",
+				"main.goBlock(...)",
+				"\t/src/cgprobe/main.go:33",
+				"cgContext",
+				"\t/src/cgprobe/c.c:63 pc=0x486376",
+				"_cgo_wait_runtime_init_done",
+				"\t/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c:80 pc=0x48683e",
+				"goBlock",
+				"\t/tmp/go-build/_cgo_export.c:44 pc=0x486009",
+				"pkg.F(0x1, 0x2)",
+				"\t/src/cgprobe/c.c:134 pc=0x48667d",
+				"non-Go function",
+				"\tpc=0x7bf91d39e73a",
+				"non-Go function",
+				"\tpc=0x7bf91d41c4f7",
+				"non-Go function",
+				"\tpc=0xffffffffffffffff",
+				"",
+			},
+			err: io.EOF,
+			want: []*Goroutine{
+				{
+					State:  "sleep",
+					Locked: true,
+					Stack: Stack{
+						Calls: []Call{
+							newCall("time.Sleep", Args{Values: []Arg{ptr64(0x174876e800, "")}}, "/goroot/src/runtime/time.go", 368),
+							newCall("main.goBlock", Args{Elided: true}, "/src/cgprobe/main.go", 33),
+							newCCall("cgContext", "/src/cgprobe/c.c", 63, 0x486376),
+							newCCall("_cgo_wait_runtime_init_done", "/_/GOROOT/src/runtime/cgo/gcc_libinit_unix.c", 80, 0x48683e),
+							newCCall("goBlock", "/tmp/go-build/_cgo_export.c", 44, 0x486009),
+							newCCall("pkg.F(0x1, 0x2)", "/src/cgprobe/c.c", 134, 0x48667d),
+							{PC: 0x7bf91d39e73a},
+							{PC: 0x7bf91d41c4f7},
+							{PC: 0xffffffffffffffff},
+						},
+					},
+					ID:    17,
+					First: true,
+				},
+			},
+		},
+
+		// An empty name, which a symbolizer returns instead of NULL, reads as the
+		// line that ends a goroutine.
+		{
+			name: "CgoNameEmpty",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"",
+				"\t/src/cgprobe/c.c:1 pc=0x1",
+				"",
+			},
+			suffix: "\t/src/cgprobe/c.c:1 pc=0x1\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// A name starting with a tab or a space is not a function line: the runtime
+		// prints those at the start of the line, and file lines are indented.
+		{
+			name: "CgoNameLeadingTab",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"\tcrashC2",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "\tcrashC2\n\tpc=0x1\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// Any other name is kept raw.
+		{
+			name: "CgoNameTrailingSpace",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"crashC2 ",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							newCCall("crashC2 ", "", 0, 0x1),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoNameNonUTF8",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"\xff\xfe",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							newCCall("\xff\xfe", "", 0, 0x1),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoNameHeader",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"goroutine 5 [running]:",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "",
+			err:    io.EOF,
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							newCCall("goroutine 5 [running]:", "", 0, 0x1),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// A name equal to a line the runtime prints for a frame, a "created by"
+		// line or an elision line is read as that line.
+		{
+			name: "CgoNameNonGoAtPC",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"non-Go function at pc=0x1",
+				"\tpc=0x2",
+				"",
+			},
+			suffix: "\tpc=0x2\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							{PC: 0x1},
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoNameElided",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"...3 frames elided...",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "\tpc=0x1\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+						},
+						Elided: true,
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoNameCreatedBy",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"created by x",
+				"\tpc=0x1",
+				"",
+			},
+			suffix: "\tpc=0x1\n",
+			err:    errors.New("expected a file after a created line, got: \"\\tpc=0x1\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					CreatedBy: Stack{
+						Calls: []Call{newCall("x", Args{}, "", 0)},
+					},
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		// The Go and C file line grammars are disjoint; a line of neither ends the
+		// snapshot.
+		{
+			name: "CgoGoNameCFileWithOffset",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"pkg.F(0x1, 0x2)",
+				"\t/src/cgprobe/c.c:1 +0x2 pc=0x3",
+				"",
+			},
+			suffix: "\t/src/cgprobe/c.c:1 +0x2 pc=0x3\n",
+			err:    errors.New("expected a file after a function, got: \"/src/cgprobe/c.c:1 +0x2 pc=0x3\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+							newCall("pkg.F", Args{Values: []Arg{{Value: 1}, {Value: 2}}}, "", 0),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoCNameGoFile",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"crashC2",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"",
+			},
+			suffix: "crashC2\n\t/src/cgprobe/main.go:38 +0xe7\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{
+							newCall("main.main", Args{}, "/src/cgprobe/main.go", 38),
+						},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoFuncNotFollowed",
+			in: []string{
+				"goroutine 1 [running]:",
+				"main.main()",
+				"\t/src/cgprobe/main.go:38 +0xe7",
+				"crashC2",
+				"exit status 2",
+				"",
+			},
+			suffix: "crashC2\nexit status 2\n",
+			want: []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/src/cgprobe/main.go", 38)},
+					},
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoFuncNotFollowedHeaderErr",
+			in: []string{
+				"goroutine 1 [running]:",
+				"crashC2",
+				"main.main()",
+			},
+			suffix: "crashC2\nmain.main()",
+			err:    errors.New("expected a function after a goroutine header, got: \"crashC2\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoNonGoPCErr",
+			in: []string{
+				"goroutine 1 [running]:",
+				"non-Go function at pc=0x10000000000000000",
+				"",
+			},
+			suffix: "non-Go function at pc=0x10000000000000000\n",
+			err:    errors.New("failed to parse pc on line: \"non-Go function at pc=0x10000000000000000\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoPCErr",
+			in: []string{
+				"goroutine 1 [running]:",
+				"crashC2",
+				"\t/src/cgprobe/c.c:89 pc=0x10000000000000000",
+				"",
+			},
+			suffix: "crashC2\n\t/src/cgprobe/c.c:89 pc=0x10000000000000000\n",
+			err:    errors.New("failed to parse pc on line: \"/src/cgprobe/c.c:89 pc=0x10000000000000000\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
+		{
+			name: "CgoLineErr",
+			in: []string{
+				"goroutine 1 [running]:",
+				"crashC2",
+				"\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e",
+				"",
+			},
+			suffix: "crashC2\n\t/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\n",
+			err:    errors.New("failed to parse int on line: \"/src/cgprobe/c.c:12345678901234567890 pc=0x485f3e\""),
+			want: []*Goroutine{
+				{
+					State: "running",
+					ID:    1,
+					First: true,
+				},
+			},
+		},
+
 		{
 			name: "UnavailCreated",
 			in: []string{
@@ -2094,6 +2883,73 @@ func TestScanSnapshotToolchainRoots(t *testing.T) {
 			}
 		}
 	}
+	t.Run("cgo", func(t *testing.T) {
+		// The roots come from Go frames only and classify frames of code outside
+		// Go by their source path; source analysis does not load their files.
+		t.Parallel()
+		root := filepath.ToSlash(t.TempDir())
+		createTree(t, root, map[string]string{
+			"go/src/runtime/asm_amd64.s": "",
+			"go/src/runtime/cgocall.go":  "package runtime\n",
+			"cgprobe/go.mod":             "module example.com/cgprobe\n",
+			"cgprobe/main.go":            "package main\n",
+			"cgprobe/c.c":                "int crashC2(int x) { return x; }\n",
+			// An existing file outside any module.
+			"lib/sleep.c": "void sleep(void) {}\n",
+		})
+		input := strings.Join([]string{
+			"goroutine 1 gp=0x1ada84e781e0 m=0 mp=0x5597a0 [syscall]:",
+			"sleep",
+			"\t" + root + "/lib/sleep.c:1 pc=0x703ac5358867",
+			"non-Go function at pc=0x70b641b01d6f",
+			"crashC2",
+			"\t" + root + "/cgprobe/c.c:89 pc=0x485c3e",
+			"runtime.asmcgocall",
+			"\t" + root + "/go/src/runtime/asm_amd64.s:970 pc=0x47e043",
+			"runtime.cgocall(0x48584b, 0x1ada84f1be88)",
+			"\t" + root + "/go/src/runtime/cgocall.go:167 +0x4b fp=0x1ada84f1be60 sp=0x1ada84f1be28 pc=0x4777ab",
+			"main.main()",
+			"\t" + root + "/cgprobe/main.go:38 +0xe7 fp=0x1ada84f1beb8 sp=0x1ada84f1be88 pc=0x4855c7",
+			"",
+		}, "\n")
+		opts := DefaultOpts()
+		opts.LocalGOROOT = pathJoin(root, "go")
+		opts.LocalGOPATHs = nil
+		opts.AnalyzeSources = false
+		s, _, err := ScanSnapshot(strings.NewReader(input), io.Discard, opts)
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(map[string]string{pathJoin(root, "cgprobe"): "example.com/cgprobe"}, s.LocalGomods); diff != "" {
+			t.Errorf("LocalGomods (-want +got):\n%s", diff)
+		}
+		type frame struct {
+			Name         string
+			Location     Location
+			LocalSrcPath string
+			ImportPath   string
+		}
+		got := make([]frame, 0, 4)
+		for _, c := range s.Goroutines[0].Stack.Calls[:4] {
+			got = append(got, frame{c.Func.Name, c.Location, c.LocalSrcPath, c.ImportPath})
+		}
+		want := []frame{
+			{"sleep", LocationUnknown, "", ""},
+			{"", LocationUnknown, "", ""},
+			{"crashC2", GoMod, pathJoin(root, "cgprobe", "c.c"), "example.com/cgprobe"},
+			{"runtime.asmcgocall", Stdlib, pathJoin(root, "go", "src", "runtime", "asm_amd64.s"), "runtime"},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("C frames (-want +got):\n%s", diff)
+		}
+		c := newCacheAST(s.LocalGOROOT, s.LocalGomods, s.importDirs())
+		_ = c.augmentGoroutine(s.Goroutines[0])
+		for f := range c.parsed {
+			if !strings.HasSuffix(f, ".go") {
+				t.Errorf("source analysis loaded %q", f)
+			}
+		}
+	})
 }
 
 func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {

@@ -59,8 +59,12 @@ func minus(i, j int) int {
 	return i - j
 }
 
-// pkgURL returns a link to the godoc for the call.
+// pkgURL returns a link to the godoc for the call, or "" for a frame of code
+// outside Go.
 func pkgURL(c *Call) template.URL {
+	if c.PC != 0 {
+		return ""
+	}
 	imp := c.ImportPath
 	// Check for vendored code first.
 	if i := strings.Index(imp, "/vendor/"); i != -1 {

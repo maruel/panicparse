@@ -1114,7 +1114,7 @@ func TestAugment(t *testing.T) {
 					newCallSrc(
 						"main.f",
 						Args{
-							Values:    []Arg{{Value: 7}, {Value: 1}, ptr64(0x3ff8000000000000)},
+							Values:    []Arg{{Value: 7}, {Value: 1}, ptr64(0x3ff8000000000000, "")},
 							Processed: []string{"I(7)", "B(true)", "F(1.5)"},
 						},
 						"/root/main.go",
@@ -1148,7 +1148,7 @@ func TestAugment(t *testing.T) {
 								{Value: 42},
 								{Value: 1},
 								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: pointer, IsPtr: true}, {Value: 3}}}},
-								ptr64(0x3ff8000000000000),
+								ptr64(0x3ff8000000000000, ""),
 							}}}},
 							Processed: []string{"M{42, true, string(0x2fffffff, len=3), 1.5}"},
 						},
@@ -1248,10 +1248,10 @@ func TestAugment(t *testing.T) {
 						Args{
 							Values: []Arg{
 								{IsAggregate: true, Fields: Args{Values: []Arg{
-									ptr64(0x3ff0000000000000), ptr64(0x4000000000000000),
+									ptr64(0x3ff0000000000000, ""), ptr64(0x4000000000000000, ""),
 								}}},
 								{IsAggregate: true, Fields: Args{Values: []Arg{
-									{Value: 0x40400000, IsPtr: true}, ptr64(0xc0800000),
+									{Value: 0x40400000, IsPtr: true}, ptr64(0xc0800000, ""),
 								}}},
 								{IsAggregate: true, Fields: Args{Values: []Arg{{}, {}}}},
 							},
@@ -1308,7 +1308,7 @@ func TestAugment(t *testing.T) {
 					newCallSrc(
 						"main.f",
 						Args{
-							Values:    []Arg{ptr64(3600000000000)},
+							Values:    []Arg{ptr64(3600000000000, "")},
 							Processed: []string{"Duration(3600000000000)"},
 						},
 						"/root/main.go",

@@ -74,10 +74,16 @@
             <br>Func: {{$e.Func.Complete}}
             <br>Location: {{$e.Location}}
           </span>
+          {{- if $e.RemoteSrcPath}}
           <a href="{{srcURL $e}}">{{$e.SrcName}}:{{$e.Line}}</a>
+          {{- end}}
         </td>
         <td>
+          {{- if $e.PC}}
+          <span class="{{funcClass $e}}">{{or $e.Func.Name "non-Go function"}}</span> pc={{printf "0x%x" $e.PC}}
+          {{- else}}
           <span class="{{funcClass $e}}"><a href="{{pkgURL $e}}">{{$e.Func.Name}}</a></span>({{template "RenderArgs" $e.Args}})
+          {{- end}}
         </td>
       </tr>
     {{- end -}}

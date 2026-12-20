@@ -71,3 +71,19 @@
   or `in K goroutines` for a bucket with several creators, e.g. `pp` prints
   `[Created by main.f in goroutine 7 @ main.go:12]`. `Func.Init` no longer
   strips ` in goroutine N` from `Func.Name`.
+- Frames of C code that a cgo traceback registered with
+  `runtime.SetCgoTraceback` prints are calls of their goroutine; such a dump
+  stopped parsing at the first one, e.g. after `goroutine 1 [syscall]:` or
+  between the Go frames of a call from C into Go. The new `Call.PC` holds the
+  program counter of such a frame, and `Func` the name that the symbolizer
+  returned, if any, as printed, e.g. `ns::foo(int)`. A C frame takes the
+  `Location` of its source path among the roots that the Go frames identify,
+  and its source is not analyzed. Goroutines whose C frames differ only by
+  `PC` do not share a bucket. `pp` and the HTML output print the source, if
+  any, and the name, or `non-Go function`, followed by the program counter
+  instead of arguments, e.g. `crashC2 pc=0x485f3e`. A symbolizer name that is
+  empty, starts with a space or a tab, or equals a line that the runtime
+  prints for a frame, a creator or elided frames ends the goroutine or the
+  dump there. A Go function line indented more than its goroutine header,
+  which the runtime never prints, ends the dump too; its name used to keep
+  the extra spaces.

@@ -157,14 +157,23 @@ func (p *Palette) routineColor(first, multipleBuckets bool) string {
 	return p.Routine
 }
 
-// callLine prints one stack line.
+// callLine prints one stack line. A frame of code outside Go shows its
+// program counter instead of arguments.
 func (p *Palette) callLine(line *stack.Call, srcLen, pkgLen int, pf pathFormat) string {
+	name := line.Func.Name
+	args := "(" + line.Args.String() + ")"
+	if line.PC != 0 {
+		if name == "" {
+			name = "non-Go function"
+		}
+		args = fmt.Sprintf(" pc=0x%x", line.PC)
+	}
 	return fmt.Sprintf(
-		"    %s%-*s %s%-*s %s%s%s(%s)%s",
+		"    %s%-*s %s%-*s %s%s%s%s%s",
 		p.Package, pkgLen, line.Func.DirName,
 		p.SrcFile, srcLen, pf.formatCall(line),
-		p.functionColor(line), line.Func.Name,
-		p.Arguments, &line.Args,
+		p.functionColor(line), name,
+		p.Arguments, args,
 		p.EOLReset)
 }
 
@@ -177,7 +186,12 @@ const (
 	basePath
 )
 
+// formatCall returns the source of c, or "" when the frame of code outside Go
+// has none.
 func (pf pathFormat) formatCall(c *stack.Call) string {
+	if c.RemoteSrcPath == "" {
+		return ""
+	}
 	switch pf {
 	case relPath:
 		if c.RelSrcPath != "" {

@@ -206,6 +206,52 @@ func TestAggregateAggressive(t *testing.T) {
 	}
 	compareBuckets(t, want, s.Aggregate(AnyPointer).Buckets)
 	compareString(t, "", string(suffix))
+	t.Run("cgo", func(t *testing.T) {
+		t.Parallel()
+		// 3 goroutines in C without a symbolizer; the program counter tells apart
+		// frames that print the same otherwise, and merging keeps it.
+		data := []string{
+			"goroutine 6 [syscall, locked to thread]:",
+			"non-Go function at pc=0x485c3e",
+			"main._Cfunc_crashC(0x1)",
+			"\t_cgo_gotypes.go:82 +0x45",
+			"",
+			"goroutine 7 [syscall, locked to thread]:",
+			"non-Go function at pc=0x485c3e",
+			"main._Cfunc_crashC(0x2)",
+			"\t_cgo_gotypes.go:82 +0x45",
+			"",
+			"goroutine 8 [syscall, locked to thread]:",
+			"non-Go function at pc=0x485c5b",
+			"main._Cfunc_crashC(0x1)",
+			"\t_cgo_gotypes.go:82 +0x45",
+			"",
+		}
+		s, _, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		want := []*Bucket{
+			{
+				State:  "syscall",
+				Locked: true,
+				Stack: Stack{
+					Calls: []Call{{PC: 0x485c3e, Args: Args{Values: []Arg{}}}, newCall("main._Cfunc_crashC", Args{Values: []Arg{{Name: "*", Value: 1}}}, "_cgo_gotypes.go", 82)},
+				},
+				IDs:   []int{6, 7},
+				First: true,
+			},
+			{
+				State:  "syscall",
+				Locked: true,
+				Stack: Stack{
+					Calls: []Call{{PC: 0x485c5b}, newCall("main._Cfunc_crashC", Args{Values: []Arg{{Value: 1}}}, "_cgo_gotypes.go", 82)},
+				},
+				IDs: []int{8},
+			},
+		}
+		compareBuckets(t, want, s.Aggregate(AnyValue).Buckets)
+	})
 }
 
 func TestAggregateDeadlockPanic(t *testing.T) {

@@ -439,6 +439,12 @@ type Call struct {
 	// DirSrc is one directory plus the file name of the source file. It is a
 	// subset of RemoteSrcPath.
 	DirSrc string
+	// PC is the program counter of a frame of code outside Go, which a cgo
+	// traceback registered with [runtime.SetCgoTraceback] returned, and 0 for a
+	// Go frame. Such a frame has no Args. Func holds the name that the cgo
+	// symbolizer returned, if any, unparsed. RemoteSrcPath and Line are set
+	// when the symbolizer returned a file.
+	PC uint64
 
 	// The following are only set if Opts.GuessPaths was set.
 
@@ -563,13 +569,13 @@ func (c *Call) updateLocations(goroot, localgoroot string, localgomods, gopaths 
 
 // equal returns true only if both calls are exactly equal.
 func (c *Call) equal(r *Call) bool {
-	return c.Line == r.Line && c.Func.Complete == r.Func.Complete && c.RemoteSrcPath == r.RemoteSrcPath && c.Args.equal(&r.Args)
+	return c.PC == r.PC && c.Line == r.Line && c.Func.Complete == r.Func.Complete && c.RemoteSrcPath == r.RemoteSrcPath && c.Args.equal(&r.Args)
 }
 
 // similar returns true if the two Call are equal or almost but not quite
 // equal.
 func (c *Call) similar(r *Call, similar Similarity) bool {
-	return c.Line == r.Line && c.Func.Complete == r.Func.Complete && c.RemoteSrcPath == r.RemoteSrcPath && c.Args.similar(&r.Args, similar)
+	return c.PC == r.PC && c.Line == r.Line && c.Func.Complete == r.Func.Complete && c.RemoteSrcPath == r.RemoteSrcPath && c.Args.similar(&r.Args, similar)
 }
 
 // merge merges two similar Call, zapping out differences.
@@ -581,6 +587,7 @@ func (c *Call) merge(r *Call) Call {
 		Line:          c.Line,
 		SrcName:       c.SrcName,
 		DirSrc:        c.DirSrc,
+		PC:            c.PC,
 		LocalSrcPath:  c.LocalSrcPath,
 		RelSrcPath:    c.RelSrcPath,
 		ImportPath:    c.ImportPath,
@@ -620,6 +627,17 @@ func (c *Call) augment(r *cacheAST, s *signature) {
 		}
 		c.Args.Processed = append(c.Args.Processed, v)
 	}
+}
+
+// initFile initializes the source of c from the reFile or reCFile match m of
+// line.
+func (c *Call) initFile(m [][]byte, line []byte) error {
+	num, ok := atou(m[2])
+	if !ok {
+		return fmt.Errorf("failed to parse int on line: %q", bytes.TrimSpace(line))
+	}
+	c.init(string(m[1]), num)
+	return nil
 }
 
 // Stack is a call stack.

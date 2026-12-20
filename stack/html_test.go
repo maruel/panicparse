@@ -187,6 +187,18 @@ func TestGetSrcBranchURL(t *testing.T) {
 			GOPATH,
 		},
 		{
+			"cgo_stdlib",
+			func() Call {
+				c := newCCall("runtime.asmcgocall", goroot+"/src/runtime/asm_amd64.s", 970, 0x47e043)
+				c.updateLocations(goroot, goroot, gomods, gopaths)
+				return c
+			}(),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/runtime/asm_amd64.s#L970"), //nolint:gosec // Built from the local toolchain version.
+			template.URL(ver), //nolint:gosec // Built from the local toolchain version.
+			"",
+			Stdlib,
+		},
+		{
 			"windows",
 			Call{RemoteSrcPath: "c:/random.go"},
 			"file:///c:/random.go",
@@ -327,6 +339,45 @@ func TestSnapshot(t *testing.T) {
 					t.Errorf("HTML misses %q", w)
 				}
 			}
+		})
+		t.Run("cgo", func(t *testing.T) {
+			t.Parallel()
+			data := []string{
+				"goroutine 1 gp=0x1ada84e781e0 m=0 mp=0x5597a0 [syscall]:",
+				"non-Go function",
+				"\tpc=0x70b641b01d6f",
+				"crashC2",
+				"\t/src/cgprobe/c.c:89 pc=0x485c3e",
+				"runtime.cgocall(0x48584b, 0x1ada84f1be88)",
+				"\t/goroot/src/runtime/cgocall.go:167 +0x4b fp=0x1ada84f1be60 sp=0x1ada84f1be28 pc=0x4777ab",
+				"",
+			}
+			s, _, err := ScanSnapshot(strings.NewReader(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			buf := bytes.Buffer{}
+			if err := s.ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := "<table class=\"stack\"><tr>\n" +
+				"<td>0</td>\n<td>\n<a href=\"\"></a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: <br>Func: \n<br>Location: LocationUnknown\n</span>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\">non-Go function</span> pc=0x70b641b01d6f\n</td>\n" +
+				"</tr><tr>\n" +
+				"<td>1</td>\n<td>\n<a href=\"\"></a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /src/cgprobe/c.c<br>Func: crashC2\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////src/cgprobe/c.c\">c.c:89</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\">crashC2</span> pc=0x485c3e\n</td>\n" +
+				"</tr><tr>\n" +
+				"<td>2</td>\n<td>\n<a href=\"https://godoc.org/runtime\">runtime</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<span class=\"tooltip\">SrcPath: /goroot/src/runtime/cgocall.go<br>Func: runtime.cgocall\n<br>Location: LocationUnknown\n</span>\n" +
+				"<a href=\"file:////goroot/src/runtime/cgocall.go\">cgocall.go:167</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\"><a href=\"https://godoc.org/runtime\">cgocall</a></span>(<span class=\"args\"><span>0x48584b, 0x1ada84f1be88</span></span>)\n</td>\n" +
+				"</tr></table>"
+			_, got, _ := strings.Cut(buf.String(), "<table class=\"stack\">")
+			got, _, _ = strings.Cut(got, "</table>")
+			compareString(t, want, "<table class=\"stack\">"+got+"</table>")
 		})
 		t.Run("labels", func(t *testing.T) {
 			t.Parallel()
