@@ -121,9 +121,10 @@ linters:
       # These examples show the shortest way to serve the handler.
       - path: ^stack/webstack/example_test\.go$
         linters: [gosec]
-      # Repeated identifiers are valid source in the parser regression fixture.
-      - path: ^stack/source_test\.go$
-        text: Duplicate words \(z,\)
+      # Tests and recorded dumps hold Go source and stack traces in string
+      # literals, where repeated words are valid. The dupword fixer would rewrite
+      # their content.
+      - path: (_test\.go|^internal/internaltest/static_[^/]+\.go)$
         linters: [dupword]
 formatters:
   enable:
