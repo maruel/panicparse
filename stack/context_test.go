@@ -2438,80 +2438,43 @@ func TestScanSnapshotSynthetic(t *testing.T) {
 		{
 			name:   "Race",
 			in:     []string{string(internaltest.StaticPanicRaceOutput())},
-			prefix: "\nGOTRACEBACK=all\n",
+			prefix: "GOTRACEBACK=all\n",
 			want: []*Goroutine{
 				{
 					State: "running",
 					CreatedBy: Stack{
 						Calls: []Call{
-							newCall(
-								"main.panicRace",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								153,
-							),
-							newCall(
-								"main.main",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								54,
-							),
+							newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 180),
+							newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
 						},
 					},
 					Stack: Stack{
 						Calls: []Call{
-							newCall(
-								"main.panicDoRaceRead",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								137,
-							),
-							newCall(
-								"main.panicRace.func2",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								154),
+							newCall("main.panicDoRaceRead", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 164),
+							newCall("main.panicRace.func2", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 181),
 						},
 					},
-					ID:       8,
+					ID:       9,
 					First:    true,
-					RaceAddr: 0xc000014100,
+					RaceAddr: 0xc0000180a8,
 				},
 				{
 					State: "running",
 					CreatedBy: Stack{
 						Calls: []Call{
-							newCall(
-								"main.panicRace",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								150,
-							),
-							newCall(
-								"main.main",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								54,
-							),
+							newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 177),
+							newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
 						},
 					},
 					Stack: Stack{
 						Calls: []Call{
-							newCall(
-								"main.panicDoRaceWrite",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								132),
-							newCall(
-								"main.panicRace.func1",
-								Args{},
-								"/go/src/github.com/maruel/panicparse/cmd/panic/main.go",
-								151),
+							newCall("main.panicDoRaceWrite", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 159),
+							newCall("main.panicRace.func1", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 178),
 						},
 					},
-					ID:        7,
+					ID:        8,
 					RaceWrite: true,
-					RaceAddr:  0xc000014100,
+					RaceAddr:  0xc0000180a8,
 				},
 			},
 		},
@@ -2737,7 +2700,7 @@ func TestGomoduleComplex(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	if err = internaltest.Compile("./cmd", exe, filepath.Join(root, "pkg1"), true, false); err != nil {
+	if err = internaltest.Compile("./cmd", exe, filepath.Join(root, "pkg1"), false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2948,12 +2911,17 @@ func TestPanic(t *testing.T) {
 		"str":                 testPanicStr,
 		"utf8":                testPanicUTF8,
 	}
+	if data, err := internaltest.PanicRaceOutput(); err != nil {
+		t.Run("race", func(t *testing.T) {
+			t.Skip(err)
+		})
+		delete(custom, "race")
+	} else {
+		cmds["race"] = data
+	}
 	// Make sure all custom handlers are showing up in cmds.
 	for n := range custom {
 		if _, ok := cmds[n]; !ok {
-			if n == "race" {
-				t.Skip("race is unsupported")
-			}
 			t.Fatalf("untested mode %q:\n%v", n, cmds[n])
 		}
 	}
@@ -3606,10 +3574,6 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 	if b.String() != "GOTRACEBACK=all\npanic: 42\n\n" {
 		t.Fatalf("output: %q", b.String())
 	}
-	ver := "/v2"
-	if !internaltest.IsUsingModules() {
-		ver = ""
-	}
 	want := []*Goroutine{
 		{
 			State: "running",
@@ -3621,7 +3585,7 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 						//
 						// Here the package name is "correct". There is no way to deduce
 						// this from the stack trace.
-						"github.com/maruel/panicparse"+ver+"/cmd/panic/internal/incorrect.Panic",
+						"github.com/maruel/panicparse/v2/cmd/panic/internal/incorrect.Panic",
 						Args{},
 						pathJoin(ppDir, "internal", "incorrect", "correct.go"),
 						7),
@@ -3771,9 +3735,11 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	if b.String() != "GOTRACEBACK=all\npanic: 42\n\n" {
 		t.Fatalf("output: %q", b.String())
 	}
-	ver := "/v2"
-	if !internaltest.IsUsingModules() {
-		ver = ""
+	// The register ABI prints the spilled receiver as inaccurate; 386 passes it
+	// on the stack and prints the pointer.
+	recv := Arg{Value: 1, IsInaccurate: true}
+	if runtime.GOARCH == "386" {
+		recv = Arg{Value: 1, IsPtr: true}
 	}
 	want := []*Goroutine{
 		{
@@ -3784,8 +3750,8 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						// This is important to note here the inconsistency in the Go
 						// runtime stack generator. The path is escaped, but symbols are
 						// not.
-						"github.com/maruel/panicparse"+ver+"/cmd/panic/internal/utf8.(*Strùct).Pànic",
-						Args{Values: []Arg{{Value: 1, IsInaccurate: true}}},
+						"github.com/maruel/panicparse/v2/cmd/panic/internal/utf8.(*Strùct).Pànic",
+						Args{Values: []Arg{recv}},
 						// See TestCallUTF8 in stack_test.go for exercising the methods on
 						// Call in this situation.
 						pathJoin(ppDir, "internal", "utf8", "utf8.go"),
@@ -3936,14 +3902,7 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			importPath := "golang.org/x/sys/unix"
 			fn := "Nanosleep"
 			mainOS := "main_unix.go"
-			prefix := "golang.org/x/sys@"
-			expectVersion := true
-			usingModules := internaltest.IsUsingModules()
-			if !usingModules {
-				// Assert that there's no version by including the trailing /.
-				prefix = "golang.org/x/sys/"
-				expectVersion = false
-			}
+			const prefix = "golang.org/x/sys@"
 			if runtime.GOOS == "windows" {
 				// SleepEx is preceded by syscall.syscalln and syscall.SyscallN.
 				callIdx = 2
@@ -3957,13 +3916,10 @@ func identifyPanicwebSignature(t *testing.T, b *Bucket, pwebDir string) panicweb
 			if !strings.HasPrefix(b.Stack.Calls[callIdx].RelSrcPath, prefix) {
 				t.Fatalf("expected %q, got %q", prefix, b.Stack.Calls[callIdx].RelSrcPath)
 			}
-			if expectVersion {
-				// Assert that it's using v0.1.0 format.
-				ver, _, _ := strings.Cut(b.Stack.Calls[callIdx].RelSrcPath[len(prefix):], "/")
-				re := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-				if !re.MatchString(ver) {
-					t.Fatalf("unexpected version string %q", ver)
-				}
+			// Assert that it's using v0.1.0 format.
+			ver, _, _ := strings.Cut(b.Stack.Calls[callIdx].RelSrcPath[len(prefix):], "/")
+			if !regexp.MustCompile(`^v\d+\.\d+\.\d+$`).MatchString(ver) {
+				t.Fatalf("unexpected version string %q", ver)
 			}
 			{
 				want := []Call{

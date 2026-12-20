@@ -121,10 +121,9 @@ linters:
       # These examples show the shortest way to serve the handler.
       - path: ^stack/webstack/example_test\.go$
         linters: [gosec]
-      # Tests and recorded dumps hold Go source and stack traces in string
-      # literals, where repeated words are valid. The dupword fixer would rewrite
-      # their content.
-      - path: (_test\.go|^internal/internaltest/static_[^/]+\.go)$
+      # Tests hold Go source and stack traces in string literals, where repeated
+      # words are valid. The dupword fixer would rewrite their content.
+      - path: _test\.go$
         linters: [dupword]
 formatters:
   enable:

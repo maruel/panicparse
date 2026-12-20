@@ -8,7 +8,8 @@
 package internaltest
 
 import (
-	"errors"
+	"bytes"
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,125 +22,58 @@ import (
 //
 // The function panics if any internal error occurs.
 func PanicwebOutput() []byte {
-	panicwebOnce.Do(func() {
-		p := build("panicweb", false)
-		if p == "" {
-			panic("building panicweb failed")
-		}
-		defer func() {
-			if err := os.Remove(p); err != nil {
-				panic(err)
-			}
-		}()
-		panicwebOutput = execRun(p)
-	})
-	out := make([]byte, len(panicwebOutput))
-	copy(out, panicwebOutput)
-	return out
+	return bytes.Clone(panicwebOutput())
 }
 
-// PanicOutputs returns a map of the output of every subcommands.
+// PanicOutputs returns the output of every subcommand of panic but "race",
+// keyed by subcommand.
 //
-// panic is built with inlining disabled.
-//
-// The subcommand "race" is built with the race detector. Others are built
-// without. In particular "asleep" doesn't work with the race detector.
+// panic is built with inlining disabled and without the race detector; in
+// particular "asleep" doesn't work with it.
 //
 // The function panics if any internal error occurs.
 func PanicOutputs() map[string][]byte {
-	panicOutputsOnce.Do(func() {
-		// Extracts the subcommands, then run each of them individually.
-		pplain := build("panic", false)
-		if pplain == "" {
-			// The odd of this failing is close to nil.
-			panic("building panic failed")
-		}
-		defer func() {
-			if err := os.Remove(pplain); err != nil {
-				panic(err)
-			}
-		}()
-
-		prace := build("panic", true)
-		if prace != "" {
-			defer func() {
-				if err := os.Remove(prace); err != nil {
-					panic(err)
-				}
-			}()
-		}
-
-		// Collect the subcommands.
-		cmds := strings.Split(strings.TrimSpace(string(execRun(pplain, "dump_commands"))), "\n")
-		if len(cmds) == 0 {
-			panic("no command retrieved")
-		}
-
-		// Collect the output of each subcommand.
-		panicOutputs = map[string][]byte{}
-		for _, cmd := range cmds {
-			cmd = strings.TrimSpace(cmd)
-			p := pplain
-			if cmd == "race" {
-				if prace == "" {
-					// Race detector is not supported.
-					continue
-				}
-				p = prace
-			}
-			if panicOutputs[cmd] = execRun(p, cmd); len(panicOutputs[cmd]) == 0 {
-				panic("no output for " + cmd)
-			}
-		}
-	})
-	out := make(map[string][]byte, len(panicOutputs))
-	for k, v := range panicOutputs {
-		w := make([]byte, len(v))
-		copy(w, v)
-		out[k] = w
+	o := panicOutputs()
+	out := make(map[string][]byte, len(o))
+	for k, v := range o {
+		out[k] = bytes.Clone(v)
 	}
 	return out
 }
 
-// StaticPanicwebOutput returns a constant version of panicweb output for use
-// in benchmarks.
+// PanicRaceOutput returns the output of 'panic race', with panic built with
+// inlining disabled and the race detector.
+//
+// It returns the compile error of the -race build, e.g. when the race detector
+// is unavailable on the platform or without cgo. It panics if any other
+// internal error occurs.
+func PanicRaceOutput() ([]byte, error) {
+	b, err := panicRaceOutput()
+	return bytes.Clone(b), err
+}
+
+// StaticPanicwebOutput returns a recorded panicweb goroutine dump for use in
+// benchmarks.
+//
+// capture.sh panicweb records it.
 func StaticPanicwebOutput() []byte {
 	return []byte(staticPanicweb)
 }
 
-// StaticPanicRaceOutput returns a constant version of 'panic race' output.
+// StaticPanicRaceOutput returns a recorded 'panic race' output.
+//
+// capture.sh race records it.
 func StaticPanicRaceOutput() []byte {
 	return []byte(staticPanicRace)
 }
 
-// IsUsingModules returns if go modules are enabled.
-//
-// It reads the current value of GO111MODULES.
-func IsUsingModules() bool {
-	s := os.Getenv("GO111MODULE")
-	return s != "off"
-}
-
-//
-
-var (
-	panicwebOnce     sync.Once
-	panicwebOutput   []byte
-	panicOutputsOnce sync.Once
-	panicOutputs     map[string][]byte
-)
-
-var errNoRace = errors.New("platform does not support -race")
-
-// Compile compiles sources into an executable.
-func Compile(in, exe, cwd string, disableInlining, race bool) error {
+// Compile compiles the package in into the executable exe from directory cwd,
+// with optimization and inlining disabled.
+func Compile(in, exe, cwd string, race bool) error {
 	// Disable optimization (-N) and inlining (-l) otherwise the inlining varies
 	// between local execution and remote execution. This can be observed as
 	// Elided being true without any argument.
-	args := []string{"build", "-o", exe}
-	if disableInlining {
-		args = append(args, "-gcflags", "-N -l")
-	}
+	args := []string{"build", "-o", exe, "-gcflags", "-N -l"}
 	if race {
 		args = append(args, "-race")
 	}
@@ -147,42 +81,89 @@ func Compile(in, exe, cwd string, disableInlining, race bool) error {
 	c := exec.Command("go", append(args, in)...) //nolint:noctx // Synchronous fixture helper.
 	c.Dir = cwd
 	if out, err := c.CombinedOutput(); err != nil {
-		if race {
-			s := string(out)
-			const e1 = "go test: -race is only supported on "
-			const e2 = "go build: -race is only supported on "
-			if strings.HasPrefix(s, e1) || strings.HasPrefix(s, e2) {
-				return errNoRace
-			}
-		}
 		return fmt.Errorf("compile failure: %w\n%s", err, out)
 	}
 	return nil
 }
 
-// build builds to a temporary file and returns the path to it.
-func build(tool string, race bool) string {
+//
+
+var (
+	//go:embed testdata/panicweb.txt
+	staticPanicweb string
+	//go:embed testdata/panic_race.txt
+	staticPanicRace string
+
+	panicwebOutput = sync.OnceValue(func() []byte {
+		p := mustBuild("panicweb")
+		defer mustRemove(p)
+		return execRun(p)
+	})
+
+	panicOutputs = sync.OnceValue(func() map[string][]byte {
+		p := mustBuild("panic")
+		defer mustRemove(p)
+		out := map[string][]byte{}
+		for cmd := range strings.SplitSeq(strings.TrimSpace(string(execRun(p, "dump_commands"))), "\n") {
+			if cmd == "race" {
+				continue
+			}
+			if out[cmd] = execRun(p, cmd); len(out[cmd]) == 0 {
+				panic("no output for " + cmd)
+			}
+		}
+		return out
+	})
+
+	panicRaceOutput = sync.OnceValues(func() ([]byte, error) {
+		p, err := build("panic", true)
+		if err != nil {
+			return nil, err
+		}
+		defer mustRemove(p)
+		out := execRun(p, "race")
+		if len(out) == 0 {
+			panic("no output for race")
+		}
+		return out, nil
+	})
+)
+
+// build builds the command tool to a temporary file and returns the path to
+// it, or the compile error. It panics on any other error.
+func build(tool string, race bool) (string, error) {
 	s := "panicparse*"
 	if runtime.GOOS == "windows" {
 		s = "panicparse*.exe"
 	}
 	f, err := os.CreateTemp("", s)
 	if err != nil {
-		_, _ = os.Stderr.WriteString(err.Error())
-		return ""
+		panic(err)
 	}
 	p := f.Name()
-	_ = f.Close()
-	path := "github.com/maruel/panicparse/cmd/"
-	if IsUsingModules() {
-		path = "github.com/maruel/panicparse/v2/cmd/"
+	if err = f.Close(); err != nil {
+		panic(err)
 	}
-	if err := Compile(path+tool, p, "", true, race); err != nil {
+	if err = Compile("github.com/maruel/panicparse/v2/cmd/"+tool, p, "", race); err != nil {
 		_ = os.Remove(p)
-		_, _ = os.Stderr.WriteString(err.Error())
-		return ""
+		return "", err
+	}
+	return p, nil
+}
+
+// mustBuild builds the command tool without the race detector.
+func mustBuild(tool string) string {
+	p, err := build(tool, false)
+	if err != nil {
+		panic(err)
 	}
 	return p
+}
+
+func mustRemove(p string) {
+	if err := os.Remove(p); err != nil {
+		panic(err)
+	}
 }
 
 // execRun runs a command and returns the combined output.

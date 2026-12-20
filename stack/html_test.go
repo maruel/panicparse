@@ -321,9 +321,9 @@ func TestSnapshot(t *testing.T) {
 		t.Parallel()
 		t.Run("race", func(t *testing.T) {
 			t.Parallel()
-			data := internaltest.PanicOutputs()["race"]
-			if data == nil {
-				t.Skip("-race is unsupported on this platform")
+			data, err := internaltest.PanicRaceOutput()
+			if err != nil {
+				t.Skip(err)
 			}
 			s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
 			if err != nil {
