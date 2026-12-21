@@ -247,6 +247,11 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 		first            bool
 	}
 	b := map[*Signature]*count{}
+	// TODO: Let the caller bucket by label, so that goroutines with the same
+	// stack but different values of a chosen key, e.g. a tenant, land in
+	// separate buckets. The match below compares Signatures, and labels are on
+	// the Goroutine; Similarity is one level of strictness with no room for keys, so
+	// the keys need their own parameter, and pp a flag to set it.
 	// O(n²). Fix eventually.
 	for _, routine := range s.Goroutines {
 		var c *count
