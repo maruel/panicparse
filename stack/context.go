@@ -499,6 +499,10 @@ func (s *Snapshot) findRoots() int {
 
 const pathSeparator = string(filepath.Separator)
 
+// raceUnknownFunc is the function name of a frame of code that the race
+// detector cannot symbolize; see raceSymbolizeCode() in src/runtime/race.go.
+const raceUnknownFunc = "??"
+
 var (
 	lockedToThread = []byte("locked to thread")
 	// gotFileFunc. See printAncestorTraceback() in src/runtime/traceback.go.
@@ -629,6 +633,11 @@ var (
 	// TODO(maruel): "    [failed to restore the stack]\n\n"
 	// TODO(maruel): "Global var %s of size %zu at %p declared at %s:%zu\n".
 
+	// gotRaceOperationFile, gotRaceGoroutineFile
+	// The file line that follows function raceUnknownFunc: the runtime returns
+	// file "-", line 0 and the program counter as the offset.
+	reRaceUnknownFile = regexp.MustCompile(`^(?:\t| +)-:0 \+(0x[0-9a-f]+)$`)
+
 	// gotRaceOperationHeader.
 	reRaceOperationHeader = regexp.MustCompile(`^(Read|Write) at (0x[0-9a-f]+) by goroutine (\d+):$`)
 
@@ -734,13 +743,13 @@ const (
 	// to: done, gotRaceOperationFunc
 	gotRaceOperationHeader
 	// Regexp: reFunc
-	// Signature: "  main.panicRace.func1()"
+	// Signature: "  main.panicRace.func1()", "  ??()"
 	// Function that caused the race.
-	// from: gotRaceOperationHeader
+	// from: gotRaceOperationHeader, gotRaceOperationFile
 	// to: done, gotRaceOperationFile
 	gotRaceOperationFunc
-	// Regexp: reFile
-	// Signature: "\t/foo/bar/baz.go:116 +0x35"
+	// Regexp: reFile, reRaceUnknownFile
+	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b"
 	// File header that caused the race.
 	// from: gotRaceOperationFunc
 	// to: done, betweenRaceOperations, gotRaceOperationFunc
@@ -758,16 +767,16 @@ const (
 	// to: done, gotRaceOperationHeader
 	gotRaceGoroutineHeader
 	// Regexp: reFunc
-	// Signature: "  main.panicRace.func1()"
+	// Signature: "  main.panicRace.func1()", "  ??()"
 	// Function that caused the race.
-	// from: gotRaceGoroutineHeader
+	// from: gotRaceGoroutineHeader, gotRaceGoroutineFile
 	// to: done, gotRaceGoroutineFile
 	gotRaceGoroutineFunc
-	// Regexp: reFile
-	// Signature: "\t/foo/bar/baz.go:116 +0x35"
+	// Regexp: reFile, reRaceUnknownFile
+	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b"
 	// File header that caused the race.
 	// from: gotRaceGoroutineFunc
-	// to: done, betweenRaceGoroutines
+	// to: done, betweenRaceGoroutines, gotRaceGoroutineFunc
 	gotRaceGoroutineFile
 	// Signature: ""
 	// Empty line between race stack traces.
@@ -1043,7 +1052,7 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		return false, fmt.Errorf("expected a function after a race operation, got: %q", trimmed)
 
 	case gotRaceOperationFunc:
-		if found, err := parseFile(&cur.Stack.Calls[len(cur.Stack.Calls)-1], trimmed); err != nil {
+		if found, err := cur.Stack.Calls[len(cur.Stack.Calls)-1].parseRaceFile(trimmed); err != nil {
 			return false, err
 		} else if !found {
 			return false, fmt.Errorf("expected a file after a race function, got: %q", trimmed)
@@ -1110,7 +1119,7 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 
 	case gotRaceGoroutineFunc:
 		c := s.Goroutines[s.goroutineIndex].CreatedBy.Calls
-		if found, err := parseFile(&c[len(c)-1], trimmed); err != nil {
+		if found, err := c[len(c)-1].parseRaceFile(trimmed); err != nil {
 			return false, err
 		} else if !found {
 			return false, fmt.Errorf("expected a file after a race function, got: %q", trimmed)

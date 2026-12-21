@@ -469,10 +469,11 @@ type Call struct {
 	// SrcName when the path has no directory. It is a suffix of RemoteSrcPath.
 	DirSrc string
 	// PC is the program counter of a frame of code outside Go, which a cgo
-	// traceback registered with [runtime.SetCgoTraceback] returned, and 0 for a
-	// Go frame. Such a frame has no Args. Func holds the name that the cgo
-	// symbolizer returned, if any, unparsed. RemoteSrcPath and Line are set
-	// when the symbolizer returned a file.
+	// traceback registered with [runtime.SetCgoTraceback] returned or the race
+	// detector could not symbolize, and 0 for a Go frame. Such a frame has no
+	// Args. Func holds the name that the cgo symbolizer returned, if any,
+	// unparsed. RemoteSrcPath and Line are set when the symbolizer returned a
+	// file.
 	PC uint64
 
 	// The following are only set if Opts.GuessPaths was set, except where
@@ -673,6 +674,21 @@ func (c *Call) initFile(m [][]byte, line []byte) error {
 	}
 	c.init(string(m[1]), num)
 	return nil
+}
+
+// parseRaceFile parses the file line of a race detector frame into c. A
+// frame of code that the race detector cannot symbolize becomes a call with
+// only its program counter.
+func (c *Call) parseRaceFile(line []byte) (bool, error) {
+	if m := reRaceUnknownFile.FindSubmatch(line); m != nil && c.Func.Complete == raceUnknownFunc {
+		pc, err := parsePC(m[1], line)
+		if err != nil {
+			return true, err
+		}
+		*c = Call{PC: pc}
+		return true, nil
+	}
+	return parseFile(c, line)
 }
 
 // Stack is a call stack.

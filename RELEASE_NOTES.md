@@ -225,3 +225,35 @@
   7: finished [Created by main.main @ main.go:16] Race write @ 0x005c2518
       main main.go:16 main.func1()
   ```
+- A race report with a frame of code that the race detector cannot symbolize,
+  `??()` at `-:0 +0x7f41eb82200b`, e.g. a call from machine code that a JIT
+  compiler emits, parses. Such a frame is a call with only `Call.PC`, like a
+  `non-Go function` frame of a cgo traceback. After its banner, `pp` printed
+  the report from that frame on as raw text, then failed with
+  `expected a file after a race function`:
+
+  ```
+  9:  Race read @ 0x005d9018
+      main main.go:20 touch()
+                      ??()
+
+        -:0 +0x7f41eb82200b
+    main.main.func4()
+        /src/probe/main.go:85 +0x2e
+  ...
+  ```
+
+  It now prints:
+
+  ```
+  9: running [Created by main.main @ main.go:84] Race read @ 0x005d9018
+      main main.go:20 touch()
+                      non-Go function pc=0x7f41eb82200b
+      main main.go:85 main.func4()
+
+  7: finished [Created by main.main @ main.go:60] Race write @ 0x005d9018
+      main main.go:60 main.func1()
+  ```
+
+  The HTML output shows the frame as `non-Go function pc=0x7f41eb82200b`,
+  without a link.

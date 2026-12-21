@@ -2308,6 +2308,188 @@ func TestScanSnapshot(t *testing.T) {
 					},
 				},
 
+				// Captured from go1.27.5 on linux/amd64: main.touch called through
+				// two functions of machine code outside any Go module, as a JIT
+				// compiler emits.
+				{
+					name: "RaceUnknownFrames",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x0000005d9018 by goroutine 9:",
+						"  main.touch()",
+						"      /gopath/src/probe/main.go:20 +0x24",
+						"  ??()",
+						"      -:0 +0x7871a0dfb00b",
+						"  ??()",
+						"      -:0 +0x7871a0dfa00b",
+						"",
+						"Previous write at 0x0000005d9018 by goroutine 7:",
+						"  main.main.func1()",
+						"      /gopath/src/probe/main.go:60 +0x3c",
+						"",
+						"Goroutine 9 (running) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:77 +0x2b9",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:60 +0x27",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 77)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.touch", Args{}, "/gopath/src/probe/main.go", 20),
+									{PC: 0x7871a0dfb00b},
+									{PC: 0x7871a0dfa00b},
+								},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x5d9018,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							ID:        7,
+							RaceWrite: true,
+							RaceAddr:  0x5d9018,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64: main.touch called through
+				// machine code outside any Go module, between Go frames.
+				{
+					name: "RaceUnknownFrameBetweenGoFrames",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x0000005d9018 by goroutine 9:",
+						"  main.touch()",
+						"      /gopath/src/probe/main.go:20 +0x24",
+						"  ??()",
+						"      -:0 +0x7f41eb82200b",
+						"  main.main.func4()",
+						"      /gopath/src/probe/main.go:85 +0x2e",
+						"",
+						"Previous write at 0x0000005d9018 by goroutine 7:",
+						"  main.main.func1()",
+						"      /gopath/src/probe/main.go:60 +0x3c",
+						"",
+						"Goroutine 9 (running) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:84 +0x1be",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:60 +0x27",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 84)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.touch", Args{}, "/gopath/src/probe/main.go", 20),
+									{PC: 0x7f41eb82200b},
+									newCall("main.main.func4", Args{}, "/gopath/src/probe/main.go", 85),
+								},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x5d9018,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							ID:        7,
+							RaceWrite: true,
+							RaceAddr:  0x5d9018,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64: main.spawn, which starts
+				// the racing goroutine, called through machine code outside any Go
+				// module.
+				{
+					name: "RaceUnknownFrameCreatedAt",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x0000005d9018 by goroutine 9:",
+						"  main.spawn.func1()",
+						"      /gopath/src/probe/main.go:27 +0x30",
+						"",
+						"Previous write at 0x0000005d9018 by goroutine 7:",
+						"  main.main.func1()",
+						"      /gopath/src/probe/main.go:60 +0x3c",
+						"",
+						"Goroutine 9 (running) created at:",
+						"  main.spawn()",
+						"      /gopath/src/probe/main.go:25 +0x24",
+						"  ??()",
+						"      -:0 +0x76748892c00b",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:60 +0x27",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.spawn", Args{}, "/gopath/src/probe/main.go", 25),
+									{PC: 0x76748892c00b},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.spawn.func1", Args{}, "/gopath/src/probe/main.go", 27)},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x5d9018,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.func1", Args{}, "/gopath/src/probe/main.go", 60)},
+							},
+							ID:        7,
+							RaceWrite: true,
+							RaceAddr:  0x5d9018,
+						},
+					},
+				},
+
 				{
 					name: "RaceHdr1Err",
 					in: []string{
@@ -3000,6 +3182,60 @@ func TestScanSnapshot(t *testing.T) {
 							ID:        9,
 							CreatorID: 8,
 							First:     true,
+						},
+					},
+				},
+
+				// The race detector prints "-:0" only after function "??".
+				{
+					name: "RaceUnknownFileGoFuncErr",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x0000005d9018 by goroutine 9:",
+						"  main.touch()",
+						"      -:0 +0x7871a0dfb00b",
+						"",
+					},
+					suffix: "      -:0 +0x7871a0dfb00b\n",
+					err:    errors.New("expected a file after a race function, got: \"      -:0 +0x7871a0dfb00b\""),
+					want: []*Goroutine{
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.touch", Args{}, "", 0)},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x5d9018,
+						},
+					},
+				},
+
+				{
+					name: "RaceUnknownPCErr",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x0000005d9018 by goroutine 9:",
+						"  main.touch()",
+						"      /gopath/src/probe/main.go:20 +0x24",
+						"  ??()",
+						"      -:0 +0x10000000000000000",
+						"",
+					},
+					suffix: "      -:0 +0x10000000000000000\n",
+					err:    errors.New("failed to parse pc on line: \"-:0 +0x10000000000000000\""),
+					want: []*Goroutine{
+						{
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.touch", Args{}, "/gopath/src/probe/main.go", 20),
+									newCall("??", Args{}, "", 0),
+								},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x5d9018,
 						},
 					},
 				},
