@@ -21,9 +21,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
+
+// typePkg is the package of the equality and hash functions that the compiler
+// generates for a type, e.g. "type:.eq.M8ES" or "type:.hash.example.com/pkg.T";
+// they are not exported.
+const typePkg = "type:"
 
 // Func is a function call in a goroutine stack trace.
 type Func struct {
@@ -39,7 +42,9 @@ type Func struct {
 	DirName string
 	// Name is the function name or fully quality method name.
 	Name string
-	// IsExported is true if the function is exported.
+	// IsExported is true if the function or method identifier starts with an
+	// upper case letter, as in the Go specification. A closure is not exported;
+	// in package main, only main.main is.
 	IsExported bool
 	// IsPkgMain is true if it is in the main package.
 	IsPkgMain bool
@@ -60,12 +65,22 @@ func (f *Func) Init(raw string) error {
 	//  - gopkg.in/yaml%2ev2.(*Struct).Method  (handling dots is tricky)
 	//  - main.main.func1  (closures)
 	//  - _cgoexp_0123456789ab_foo  (cgo export wrappers)
+	//  - pkg.F[go.shape.struct { example.com/pkg.x int }]  (race detector)
+	//  - type:.eq.example.com/pkg.T  (generated equality or hash function)
 	//
 	// The function is optimized to reduce its memory usage.
+	//
+	// Type arguments can hold import paths. An import path cannot hold '['
+	// (validatedImportPath in cmd/compile/internal/types2), so the package
+	// ends before the first one.
+	pkg, _, _ := strings.Cut(raw, "[")
 	var endPkg int
-	if lastSlash := strings.LastIndexByte(raw, '/'); lastSlash != -1 {
+	if strings.HasPrefix(raw, typePkg+".") {
+		// The type signature that follows can hold '/', '.' and '['.
+		endPkg = len(typePkg)
+	} else if lastSlash := strings.LastIndexByte(pkg, '/'); lastSlash != -1 {
 		// Cut the path elements.
-		r := strings.IndexByte(raw[lastSlash+1:], '.')
+		r := strings.IndexByte(pkg[lastSlash+1:], '.')
 		if r == -1 {
 			return errors.New("bad function reference: expected to have at least one dot")
 		}
@@ -73,16 +88,16 @@ func (f *Func) Init(raw string) error {
 	} else {
 		// It's fine if there's no dot, it happens with the _cgoexp wrappers that
 		// cgo generates for exported functions.
-		endPkg = strings.IndexByte(raw, '.')
+		endPkg = strings.IndexByte(pkg, '.')
 	}
-	// Only the path part is escaped.
+	// Import paths are escaped, also in type arguments.
 	var err error
 	if f.Complete, err = url.QueryUnescape(raw); err != nil {
 		return fmt.Errorf("bad function reference: %w", err)
 	}
-	// Update the index in the unescaped string.
-	endPkg += len(f.Complete) - len(raw)
 	if endPkg != -1 {
+		// Each escape "%xx" in the package is one byte once unescaped.
+		endPkg -= 2 * strings.Count(raw[:endPkg], "%")
 		f.ImportPath = f.Complete[:endPkg]
 	}
 	f.Name = f.Complete[endPkg+1:]
@@ -90,16 +105,25 @@ func (f *Func) Init(raw string) error {
 	if i := strings.LastIndexByte(f.DirName, '/'); i != -1 {
 		f.DirName = f.DirName[i+1:]
 	}
-	if f.ImportPath == "main" {
+	switch f.ImportPath {
+	case "main":
 		f.IsPkgMain = true
 		// Consider main.main to be exported.
 		if f.Name == "main" {
 			f.IsExported = true
 		}
-	} else {
-		parts := strings.Split(f.Name, ".")
-		r, _ := utf8.DecodeRuneInString(parts[len(parts)-1])
-		f.IsExported = unicode.ToUpper(r) == r
+	case typePkg:
+		// A generated function is not exported.
+	default:
+		// The identifier is the last element once type arguments are removed;
+		// '.' and '-' separate elements: F, F[...], F[go.shape.int],
+		// (*T[...]).M, T.M[...]. An element that the compiler appends for a
+		// closure starts with a lower case letter or a digit: F.func1.2,
+		// F.gowrap1, F.deferwrap1, F-range1, F-range1-range2. A method value
+		// T.M-fm follows its method.
+		id := cutTypeArgs(strings.TrimSuffix(f.Name, "-fm"))
+		id = id[strings.LastIndexAny(id, ".-")+1:]
+		f.IsExported = ast.IsExported(id)
 	}
 	return nil
 }
@@ -1117,6 +1141,36 @@ func quoteLabel(s string) string {
 		return s
 	}
 	return strconv.Quote(s)
+}
+
+// cutTypeArgs returns s without its bracketed type arguments, which can
+// hold '.', '-', import paths and quoted struct tags: "(*T[go.shape.int]).M"
+// is "(*T).M".
+func cutTypeArgs(s string) string {
+	if strings.IndexByte(s, '[') == -1 {
+		return s
+	}
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"' && depth != 0:
+			// Skip a struct tag, which strconv.Quote escapes; it can hold
+			// brackets.
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+		case depth == 0:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // nameArguments is a post-processing step where Args are 'named' with numbers.

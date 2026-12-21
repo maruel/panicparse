@@ -207,6 +207,22 @@ func TestSymbol(t *testing.T) {
 			newFunc("main.baz"),
 			"baz",
 		},
+		{
+			newFunc("example.com/probe/lib.Gen[...]"),
+			"Gen",
+		},
+		{
+			newFunc("example.com/probe/lib.(*G[...]).M"),
+			"G.M",
+		},
+		{
+			newFunc("example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.x int }]"),
+			"GenP",
+		},
+		{
+			newFunc(`example.com/probe/alg.gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`),
+			"gen",
+		},
 	}
 	for i, line := range data {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {

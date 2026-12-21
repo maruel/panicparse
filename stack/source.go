@@ -558,7 +558,7 @@ func (p *parsedFile) funcSignature(f *Func, l int) (signature, error) {
 	if local, ok := p.linknames[f.Complete]; ok {
 		name = local
 	}
-	name = strings.ReplaceAll(name, "[...]", "")
+	name = cutTypeArgs(name)
 	var scope ast.Decl
 	depth := 0
 	for _, d := range p.parsed.Decls {

@@ -230,7 +230,7 @@ func splitTag(s string) (repo, srcTag string, tag template.URL) {
 // All of godoc/gddo, pkg.go.dev and golang.org/godoc use the same symbol
 // reference format.
 func symbol(f *Func) template.URL {
-	s := f.Name
+	s := cutTypeArgs(f.Name)
 	if reMethodSymbol.MatchString(s) {
 		// Transform the method form.
 		s = reMethodSymbol.ReplaceAllString(s, "$1$2")

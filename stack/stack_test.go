@@ -78,9 +78,237 @@ func TestFunc(t *testing.T) {
 			{
 				"_cgoexp_02303fd3a117_goCrash",
 				Func{
-					Complete:   "_cgoexp_02303fd3a117_goCrash",
-					Name:       "_cgoexp_02303fd3a117_goCrash",
+					Complete: "_cgoexp_02303fd3a117_goCrash",
+					Name:     "_cgoexp_02303fd3a117_goCrash",
+				},
+			},
+			{
+				"example.com/probe/lib._Cfunc_callGo",
+				Func{
+					Complete:   "example.com/probe/lib._Cfunc_callGo",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "_Cfunc_callGo",
+				},
+			},
+			{
+				"runtime.init.7",
+				Func{
+					Complete:   "runtime.init.7",
+					ImportPath: "runtime",
+					DirName:    "runtime",
+					Name:       "init.7",
+				},
+			},
+			{
+				"example.com/probe/lib.Closures.func1",
+				Func{
+					Complete:   "example.com/probe/lib.Closures.func1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "Closures.func1",
+				},
+			},
+			{
+				"example.com/probe/lib.Closures.func1.1",
+				Func{
+					Complete:   "example.com/probe/lib.Closures.func1.1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "Closures.func1.1",
+				},
+			},
+			{
+				"example.com/probe/lib.Gen[...]",
+				Func{
+					Complete:   "example.com/probe/lib.Gen[...]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "Gen[...]",
 					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.gen[...]",
+				Func{
+					Complete:   "example.com/probe/lib.gen[...]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "gen[...]",
+				},
+			},
+			// Race detector form.
+			{
+				"example.com/probe/lib.Gen2[go.shape.int]",
+				Func{
+					Complete:   "example.com/probe/lib.Gen2[go.shape.int]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "Gen2[go.shape.int]",
+					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.(*G[...]).M",
+				Func{
+					Complete:   "example.com/probe/lib.(*G[...]).M",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "(*G[...]).M",
+					IsExported: true,
+				},
+			},
+			// Range-over-func loop bodies.
+			{
+				"example.com/probe/lib.RangeBody-range1",
+				Func{
+					Complete:   "example.com/probe/lib.RangeBody-range1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "RangeBody-range1",
+				},
+			},
+			{
+				"example.com/probe/lib.RangeBody-range1-range1",
+				Func{
+					Complete:   "example.com/probe/lib.RangeBody-range1-range1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "RangeBody-range1-range1",
+				},
+			},
+			{
+				"example.com/probe/lib.GenRange[...]-range1",
+				Func{
+					Complete:   "example.com/probe/lib.GenRange[...]-range1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "GenRange[...]-range1",
+				},
+			},
+			{
+				"example.com/probe/lib.(*T).PRng-range1",
+				Func{
+					Complete:   "example.com/probe/lib.(*T).PRng-range1",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "(*T).PRng-range1",
+				},
+			},
+			// Race detector forms whose type argument holds an import path.
+			{
+				"example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.x int }]",
+				Func{
+					Complete:   "example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.x int }]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "GenP[go.shape.struct { example.com/probe/lib.x int }]",
+					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.y *example.com/probe/lib.P }]",
+				Func{
+					Complete:   "example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.y *example.com/probe/lib.P }]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "GenP[go.shape.struct { example.com/probe/lib.y *example.com/probe/lib.P }]",
+					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.GenE[go.shape.struct { example.com/probe/a%2eb.x int }]",
+				Func{
+					Complete:   "example.com/probe/lib.GenE[go.shape.struct { example.com/probe/a.b.x int }]",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "GenE[go.shape.struct { example.com/probe/a.b.x int }]",
+					IsExported: true,
+				},
+			},
+			// Equality and hash functions that the compiler generates, from Go 1.27 then Go 1.24.
+			{
+				"type:.eq.M8ES",
+				Func{
+					Complete:   "type:.eq.M8ES",
+					ImportPath: "type:",
+					DirName:    "type:",
+					Name:       "eq.M8ES",
+				},
+			},
+			{
+				"type:.hash.M8ES",
+				Func{
+					Complete:   "type:.hash.M8ES",
+					ImportPath: "type:",
+					DirName:    "type:",
+					Name:       "hash.M8ES",
+				},
+			},
+			{
+				"type:.eq.example.com/probe/alg.Pair",
+				Func{
+					Complete:   "type:.eq.example.com/probe/alg.Pair",
+					ImportPath: "type:",
+					DirName:    "type:",
+					Name:       "eq.example.com/probe/alg.Pair",
+				},
+			},
+			{
+				"type:.eq.[...]example.com/probe/alg.Pair",
+				Func{
+					Complete:   "type:.eq.[...]example.com/probe/alg.Pair",
+					ImportPath: "type:",
+					DirName:    "type:",
+					Name:       "eq.[...]example.com/probe/alg.Pair",
+				},
+			},
+			{
+				"type:.hash.example.com/probe/alg.Pair",
+				Func{
+					Complete:   "type:.hash.example.com/probe/alg.Pair",
+					ImportPath: "type:",
+					DirName:    "type:",
+					Name:       "hash.example.com/probe/alg.Pair",
+				},
+			},
+			// A struct tag holding brackets, a dash and escaped quotes.
+			{
+				`example.com/probe/alg.gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`,
+				Func{
+					Complete:   `example.com/probe/alg.gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`,
+					ImportPath: "example.com/probe/alg",
+					DirName:    "alg",
+					Name:       `gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`,
+				},
+			},
+			{
+				"example.com/probe/lib.T.Boom2-fm",
+				Func{
+					Complete:   "example.com/probe/lib.T.Boom2-fm",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "T.Boom2-fm",
+					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.Ünïcode",
+				Func{
+					Complete:   "example.com/probe/lib.Ünïcode",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "Ünïcode",
+					IsExported: true,
+				},
+			},
+			{
+				"example.com/probe/lib.שלום",
+				Func{
+					Complete:   "example.com/probe/lib.שלום",
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       "שלום",
 				},
 			},
 		}
