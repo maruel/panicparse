@@ -121,6 +121,15 @@ func TestGetSrcBranchURL(t *testing.T) {
 			Stdlib,
 		},
 		{
+			// The main of a test binary has no source and no documentation.
+			"testmain",
+			newCall("main.main", Args{}, "_testmain.go", 48),
+			"",
+			"",
+			"",
+			Stdlib,
+		},
+		{
 			"windows",
 			Call{RemoteSrcPath: "c:/random.go"},
 			"file:///c:/random.go",

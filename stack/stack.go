@@ -17,7 +17,6 @@ import (
 	"go/ast"
 	"iter"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -399,7 +398,8 @@ func (a *Args) walk(visitor func(arg *Arg)) {
 type Location int
 
 const (
-	// LocationUnknown is the default value when [Opts.GuessPaths] was false.
+	// LocationUnknown is the value when the location was not determined. It is
+	// the default when [Opts.GuessPaths] was false.
 	LocationUnknown Location = iota
 	// GoMod is a go module, it is outside $GOPATH and is inside a directory
 	// containing a go.mod file. This is considered a local copy.
@@ -411,8 +411,9 @@ const (
 	// GoPkg is in $GOPATH/pkg/mod. This is a dependency fetched via go module.
 	// It is considered to be an unmodified external dependency.
 	GoPkg
-	// Stdlib is when it is a Go standard library function. This includes the 'go
-	// test' generated main executable.
+	// Stdlib is when it is a Go standard library function. This includes the
+	// main package that 'go test' generates, which has no source file to open
+	// or link.
 	Stdlib
 
 	lastLocation
@@ -450,7 +451,8 @@ type Call struct {
 	// when the symbolizer returned a file.
 	PC uint64
 
-	// The following are only set if Opts.GuessPaths was set.
+	// The following are only set if Opts.GuessPaths was set, except where
+	// stated.
 
 	// LocalSrcPath is the full path name of the source file as seen in the host,
 	// if found.
@@ -463,7 +465,9 @@ type Call struct {
 	// In the case of package "main", it returns the underlying path to the main
 	// package instead of "main" if [Opts.GuessPaths] was set.
 	ImportPath string
-	// Location is the source location, if determined.
+	// Location is the source location, if determined. Defaults to
+	// [LocationUnknown] when [Opts.GuessPaths] was not set, except for the main
+	// package that 'go test' generates, which is [Stdlib].
 	Location Location
 
 	// Disallow initialization with unnamed parameters.
@@ -472,7 +476,7 @@ type Call struct {
 
 // init initializes RemoteSrcPath, SrcName, DirSrc and Line.
 //
-// For test main, it initializes Location only with Stdlib.
+// For the test main, it initializes Location with Stdlib.
 //
 // It does its best educated guess for ImportPath.
 func (c *Call) init(srcPath string, line int) {
@@ -482,15 +486,21 @@ func (c *Call) init(srcPath string, line int) {
 		i := strings.LastIndexByte(srcPath, '/')
 		c.SrcName = srcPath[i+1:]
 		c.DirSrc = srcPath[strings.LastIndexByte(srcPath[:max(i, 0)], '/')+1:]
-		if c.DirSrc == testMainSrc {
-			// Consider _test/_testmain.go as stdlib since it's injected by "go test".
+		if c.isTestMain() {
 			c.Location = Stdlib
 		}
 	}
 	c.ImportPath = c.Func.ImportPath
 }
 
-var testMainSrc = filepath.Join("_test", "_testmain.go")
+// isTestMain reports whether c is in the main package that 'go test'
+// generates. The go command writes it to _testmain.go in the temporary object
+// directory, which it strips from source paths with and without -trimpath
+// (Action.trimpath in cmd/go/internal/work). It ignores a user file whose name
+// starts with "_" (matchFile in go/build), so no user package holds this file.
+func (c *Call) isTestMain() bool {
+	return c.Func.IsPkgMain && c.RemoteSrcPath == "_testmain.go"
+}
 
 // updateLocations initializes LocalSrcPath, RelSrcPath, Location and ImportPath.
 //

@@ -1336,8 +1336,9 @@ func getFiles(goroutines []*Goroutine) []string {
 	files := map[string]struct{}{}
 	for _, g := range goroutines {
 		for c := range g.frames() {
-			// The roots come from Go frames; a C frame is classified by them.
-			if c.PC == 0 {
+			// The roots come from Go frames; a C frame is classified by them. The
+			// test main has no file.
+			if c.PC == 0 && !c.isTestMain() {
 				files[c.RemoteSrcPath] = struct{}{}
 			}
 		}

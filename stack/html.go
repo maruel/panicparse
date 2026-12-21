@@ -24,11 +24,12 @@ import (
 
 func toHTML(w io.Writer, data map[string]any) error {
 	m := template.FuncMap{
-		"funcClass": funcClass,
-		"minus":     minus,
-		"pkgURL":    pkgURL,
-		"srcURL":    srcURL,
-		"symbol":    symbol,
+		"funcClass":  funcClass,
+		"isTestMain": (*Call).isTestMain,
+		"minus":      minus,
+		"pkgURL":     pkgURL,
+		"srcURL":     srcURL,
+		"symbol":     symbol,
 	}
 	data["Favicon"] = favicon
 	data["GOMAXPROCS"] = runtime.GOMAXPROCS(0)
@@ -60,9 +61,9 @@ func minus(i, j int) int {
 }
 
 // pkgURL returns a link to the godoc for the call, or "" for a frame of code
-// outside Go.
+// outside Go or of the test main.
 func pkgURL(c *Call) template.URL {
-	if c.PC != 0 {
+	if c.PC != 0 || c.isTestMain() {
 		return ""
 	}
 	imp := c.ImportPath
@@ -123,6 +124,9 @@ func isSynthesizedName(p string) bool {
 // getSrcBranchURL returns a link to the source on the web and the tag name for
 // the package version, if possible.
 func getSrcBranchURL(c *Call) (link, branch template.URL) {
+	if c.isTestMain() {
+		return "", ""
+	}
 	tag := ""
 	if c.Location == Stdlib {
 		// TODO(maruel): This is not strictly speaking correct. The remote could be
