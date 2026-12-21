@@ -8,9 +8,13 @@ package stack
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"go/build"
+	"html"
+	"image/gif"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -22,38 +26,6 @@ func TestAggregated(t *testing.T) {
 	t.Parallel()
 	t.Run("ToHTML", func(t *testing.T) {
 		t.Parallel()
-		t.Run("2 buckets", func(t *testing.T) {
-			t.Parallel()
-			buf := bytes.Buffer{}
-			if err := getBuckets().ToHTML(&buf, ""); err != nil {
-				t.Fatal(err)
-			}
-			// We expect this to be fairly static across Go versions. We want to know if
-			// it changes significantly, thus assert the approximate size. This is being
-			// tested on travis.
-			if l := buf.Len(); l < 4000 || l > 10000 {
-				t.Fatalf("unexpected length %d", l)
-			}
-		})
-		t.Run("1 bucket", func(t *testing.T) {
-			t.Parallel()
-			// Exercise a condition when there's only one bucket.
-			buf := bytes.Buffer{}
-			a := getBuckets()
-			a.Buckets = a.Buckets[:1]
-			if err := a.ToHTML(&buf, ""); err != nil {
-				t.Fatal(err)
-			}
-			// We expect this to be fairly static across Go versions. We want to know if
-			// it changes significantly, thus assert the approximate size. This is being
-			// tested on travis.
-			if l := buf.Len(); l < 4000 || l > 10000 {
-				t.Fatalf("unexpected length %d", l)
-			}
-			if strings.Contains(buf.String(), "foo-bar") {
-				t.Fatal("unexpected")
-			}
-		})
 		t.Run("creators", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
@@ -83,6 +55,37 @@ func TestAggregated(t *testing.T) {
 			}
 			if w := `<span class="labels">{a: &#34;&lt;x y&gt;&#34;}</span>`; !strings.Contains(buf.String(), w) {
 				t.Fatalf("HTML misses %q", w)
+			}
+		})
+		t.Run("page", func(t *testing.T) {
+			t.Parallel()
+			buf := bytes.Buffer{}
+			if err := getBuckets().ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			// The template's indentation is removed.
+			if w := "\n<style>* {\nfont-family: inherit;\nfont-size: 1em;\n"; !strings.Contains(buf.String(), w) {
+				t.Fatalf("HTML misses %q", w)
+			}
+			// Each bucket has its heading, in order.
+			want := []string{"Signature #0: 2 routines:", "Signature #1: 1 routine:"}
+			if diff := cmp.Diff(want, regexp.MustCompile(`Signature #\d+: \d+ routines?:`).FindAllString(buf.String(), -1)); diff != "" {
+				t.Fatalf("headings mismatch (-want +got):\n%s", diff)
+			}
+			m := regexp.MustCompile(`href="data:image/gif;base64,([^"]+)"`).FindStringSubmatch(buf.String())
+			if m == nil {
+				t.Fatal("HTML misses the favicon")
+			}
+			b, err := base64.StdEncoding.DecodeString(html.UnescapeString(m[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := gif.DecodeConfig(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Width != 64 || c.Height != 64 {
+				t.Fatalf("favicon is %dx%d", c.Width, c.Height)
 			}
 		})
 		t.Run("footer", func(t *testing.T) {

@@ -2,7 +2,7 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
-// Tests the HTML template, source links, and symbol names.
+// Tests source links and symbol names.
 
 package stack
 
@@ -10,35 +10,15 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
-	"os"
-	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 )
-
-func TestGenerate(t *testing.T) {
-	t.Parallel()
-	// Confirms that nobody forgot to regenate data.go.
-	htmlRaw, err := loadGoroutines()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(htmlRaw) != indexHTML {
-		t.Fatal("please run go generate")
-	}
-}
 
 // TestGetSrcBranchURL also tests pkgURL and srcURL and symbol.
 func TestGetSrcBranchURL(t *testing.T) {
 	t.Parallel()
-	ver := runtime.Version()
-	const prefix = "devel +"
-	if strings.HasPrefix(ver, prefix) {
-		ver = ver[len(prefix) : len(prefix)+10]
-	}
-	ver = url.QueryEscape(ver)
+	ver := url.QueryEscape(runtime.Version())
 	data := []struct {
 		name        string
 		c           Call
@@ -70,7 +50,6 @@ func TestGetSrcBranchURL(t *testing.T) {
 			"https://pkg.go.dev/github.com/mattn/go-colorable@v0.1.6#NonColorable.Write",
 			GoPkg,
 		},
-		/* TODO(maruel): Fix this.
 		{
 			"gomodref_with_dot",
 			newCallLocal(
@@ -78,12 +57,11 @@ func TestGetSrcBranchURL(t *testing.T) {
 				Args{},
 				gopath+"/pkg/mod/gopkg.in/fsnotify.v1@v1.4.7/inotify.go",
 				59),
-			"file:////home/user/go/pkg/mod/gopkg.in/fsnotify.v1@v1.4.7/inotify.go",
+			template.URL("file:///" + gopath + "/pkg/mod/gopkg.in/fsnotify.v1@v1.4.7/inotify.go"), //nolint:gosec // Built from the test's GOPATH.
 			"v1.4.7",
 			"https://pkg.go.dev/gopkg.in/fsnotify.v1@v1.4.7#NewWatcher",
 			GoPkg,
 		},
-		*/
 		{
 			"gomod_commit_ref",
 			newCallLocal(
@@ -232,18 +210,4 @@ func TestSymbol(t *testing.T) {
 			}
 		})
 	}
-}
-
-//
-
-// loadGoroutines should match what is in regen.go.
-func loadGoroutines() ([]byte, error) {
-	htmlRaw, err := os.ReadFile("goroutines.tpl")
-	if err != nil {
-		return nil, err
-	}
-	// Strip out leading whitespace.
-	re := regexp.MustCompile("(\n[ \t]*)+")
-	htmlRaw = re.ReplaceAll(htmlRaw, []byte("\n"))
-	return htmlRaw, nil
 }

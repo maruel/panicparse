@@ -4,11 +4,11 @@
 
 // Render snapshots and aggregated goroutines as HTML with source links.
 
-//go:generate go run regen.go
-
 package stack
 
 import (
+	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"io"
@@ -17,12 +17,26 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Private stuff.
 
-func toHTML(w io.Writer, data map[string]any) error {
+// indexHTML is the page template. Its indentation is for readability only;
+// [indexTemplate] removes it.
+//
+//go:embed goroutines.tpl
+var indexHTML string
+
+// favicon is the bomb emoji U+1F4A3 of Noto Emoji, reduced to 64x64. See
+// README.md for its source and license.
+//
+//go:embed emoji_u1f4a3_64.gif
+var favicon []byte
+
+// indexTemplate is the page template, parsed at the first render.
+var indexTemplate = sync.OnceValue(func() *template.Template {
 	m := template.FuncMap{
 		"funcClass":  funcClass,
 		"isTestMain": (*Call).isTestMain,
@@ -31,29 +45,29 @@ func toHTML(w io.Writer, data map[string]any) error {
 		"srcURL":     srcURL,
 		"symbol":     symbol,
 	}
-	data["Favicon"] = favicon
+	s := regexp.MustCompile(`\n[ \t]*`).ReplaceAllString(indexHTML, "\n")
+	return template.Must(template.New("t").Funcs(m).Parse(s))
+})
+
+func toHTML(w io.Writer, data map[string]any) error {
+	data["Favicon"] = base64.StdEncoding.EncodeToString(favicon)
 	data["GOMAXPROCS"] = runtime.GOMAXPROCS(0)
 	data["Now"] = time.Now().Truncate(time.Second)
 	data["Version"] = runtime.Version()
-	t, err := template.New("t").Funcs(m).Parse(indexHTML)
-	if err != nil {
-		return err
-	}
-	return t.Execute(w, data)
+	return indexTemplate().Execute(w, data)
 }
 
 var reMethodSymbol = regexp.MustCompile(`^\(\*?([^)]+)\)(\..+)$`)
 
-func funcClass(c *Call) template.HTML {
+func funcClass(c *Call) string {
 	if c.Func.IsPkgMain {
 		return "FuncMain Exported"
 	}
-	s := c.Location.String()
+	s := "Func" + c.Location.String()
 	if c.Func.IsExported {
 		s += " Exported"
 	}
-	/* #nosec G203 */
-	return template.HTML("Func") + template.HTML(template.HTMLEscapeString(s))
+	return s
 }
 
 func minus(i, j int) int {
@@ -131,12 +145,7 @@ func getSrcBranchURL(c *Call) (link, branch template.URL) {
 	if c.Location == Stdlib {
 		// TODO(maruel): This is not strictly speaking correct. The remote could be
 		// running a different Go version from the current executable.
-		ver := runtime.Version()
-		const devel = "devel +"
-		if strings.HasPrefix(ver, devel) {
-			ver = ver[len(devel) : len(devel)+10]
-		}
-		tag = url.QueryEscape(ver)
+		tag = url.QueryEscape(runtime.Version())
 		/* #nosec G203 */
 		return template.URL(fmt.Sprintf("https://github.com/golang/go/blob/%s/src/%s#L%d", tag, escape(c.RelSrcPath), c.Line)), template.URL(tag)
 	}
@@ -149,7 +158,7 @@ func getSrcBranchURL(c *Call) (link, branch template.URL) {
 		// Specialized support for github and golang.org. This will cover a fair
 		// share of the URLs, but it'd be nice to support others too. Please submit
 		// a PR (including a unit test that I was too lazy to add yet).
-		switch host, rest := splitHost(rel); host {
+		switch host, rest, _ := strings.Cut(rel, "/"); host {
 		case "github.com":
 			if parts := strings.SplitN(rest, "/", 3); len(parts) == 3 {
 				p, srcTag, tag := splitTag(parts[1])
@@ -195,14 +204,6 @@ func getSrcBranchURL(c *Call) (link, branch template.URL) {
 	return "", ""
 }
 
-func splitHost(s string) (host, rest string) {
-	parts := strings.SplitN(s, "/", 2)
-	if len(parts) != 2 {
-		return parts[0], ""
-	}
-	return parts[0], parts[1]
-}
-
 // "v0.0.0-20200223170610-d5e6a3e2c0ae".
 var reVersion = regexp.MustCompile(`v\d+\.\d+\.\d+\-\d+\-([a-f0-9]+)`)
 
@@ -230,11 +231,8 @@ func splitTag(s string) (repo, srcTag string, tag template.URL) {
 // All of godoc/gddo, pkg.go.dev and golang.org/godoc use the same symbol
 // reference format.
 func symbol(f *Func) template.URL {
-	s := cutTypeArgs(f.Name)
-	if reMethodSymbol.MatchString(s) {
-		// Transform the method form.
-		s = reMethodSymbol.ReplaceAllString(s, "$1$2")
-	}
+	// Transform the method form.
+	s := reMethodSymbol.ReplaceAllString(cutTypeArgs(f.Name), "$1$2")
 	/* #nosec G203 */
 	return template.URL(url.QueryEscape(s))
 }

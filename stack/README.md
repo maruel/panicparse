@@ -1,10 +1,9 @@
 # Templates
 
-Contains an HTML template and an icon.
+Contains the HTML template and its icon, which the package embeds.
 
-emoji_u1f4a3.png is the bomb emoji U+1F4A3 in Noto Emoji as a PNG.
-emoji_u1f4a3_64.gif is the product of reducing the image to 64x64 and exporting
-as GIF.
+emoji_u1f4a3_64.gif is the bomb emoji U+1F4A3 of Noto Emoji, reduced to 64x64
+and exported as GIF.
 
 ## Source
 
