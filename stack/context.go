@@ -848,7 +848,8 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	case gotRoutineHeader:
 		if reUnavail.Match(trimmed) {
 			// Generate a fake stack entry.
-			cur.Stack.Calls = []Call{{RemoteSrcPath: "<unavailable>"}}
+			cur.Stack.Calls = []Call{{}}
+			cur.Stack.Calls[0].init("<unavailable>", 0)
 			// Next line is expected to be an empty line.
 			s.state = gotUnavail
 			return true, nil

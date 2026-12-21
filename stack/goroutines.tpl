@@ -38,6 +38,14 @@
   </span></span>
 {{- end -}}
 
+{{- /* Accepts a Call; a source without a URL is not a link */ -}}
+{{- define "RenderSrc" -}}
+  {{- $u := srcURL . -}}
+  {{- if $u}}<a href="{{$u}}">{{.SrcName}}:{{.Line}}</a>
+  {{- else}}{{.SrcName}}:{{.Line}}
+  {{- end -}}
+{{- end -}}
+
 {{- /* Accepts a Call */ -}}
 {{- define "RenderCreatedBy" -}}
   <span class="call hastooltip"><span class="tooltip">
@@ -49,7 +57,7 @@
     {{- end -}}
     <br>Func: {{.Func.Complete}}
     <br>Location: {{.Location}}
-    </span><a href="{{srcURL .}}">{{.SrcName}}:{{.Line}}</a> <span class="{{funcClass .}}">
+    </span>{{template "RenderSrc" .}} <span class="{{funcClass .}}">
     <a href="{{pkgURL .}}">{{.Func.DirName}}.{{.Func.Name}}</a></span>()
   </span>
 {{- end -}}
@@ -88,7 +96,7 @@
             <br>Location: {{$e.Location}}
           </span>
           {{- if $e.RemoteSrcPath}}
-          <a href="{{srcURL $e}}">{{$e.SrcName}}:{{$e.Line}}</a>
+          {{template "RenderSrc" $e}}
           {{- end}}
         </td>
         <td>

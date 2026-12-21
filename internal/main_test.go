@@ -166,7 +166,7 @@ func TestProcess(t *testing.T) {
 			palette: &Palette{},
 			simil:   stack.AnyPointer,
 			path:    basePath,
-			want:    "panic: 42\n\n1: running\n    main :4 crash(0x2a)\n    main :8 main()\n\n",
+			want:    "panic: 42\n\n1: running\n    main ??:4 crash(0x2a)\n    main ??:8 main()\n\n",
 		},
 		{
 			name:    "UnknownFileFullPath",

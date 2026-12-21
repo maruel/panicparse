@@ -137,6 +137,14 @@ func TestGetSrcBranchURL(t *testing.T) {
 			LocationUnknown,
 		},
 		{
+			"unavailable",
+			Call{RemoteSrcPath: "<unavailable>"},
+			"",
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
 			"empty",
 			Call{},
 			"",
