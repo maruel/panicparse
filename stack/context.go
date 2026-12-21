@@ -198,7 +198,8 @@ func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte
 			}
 		}
 	}
-	if s.state == gotFunc {
+	switch s.state {
+	case gotFunc:
 		// The input ended after a held line. A Go function is a call without
 		// source; any other line ends the snapshot before it and, as for any
 		// such line, the caller scans it again and then gets io.EOF.
@@ -209,6 +210,11 @@ func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte
 				err = err1
 			}
 		}
+	case gotRegisters:
+		// The input ended after the register dump of the last thread.
+		suffix = s.pending
+	default:
+		// No line is held.
 	}
 	if s.Goroutines != nil {
 		if opts.NameArguments {
@@ -240,13 +246,14 @@ func (s *Snapshot) IsRace() bool {
 // reorder at your choosing.
 func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 	type count struct {
+		signature        *Signature
 		ids              []int
 		creators         []int
 		ancestorCreators [][]int
 		labels           []Label
 		first            bool
 	}
-	b := map[*Signature]*count{}
+	var b []*count // In the order of their first goroutine.
 	// TODO: Let the caller bucket by label, so that goroutines with the same
 	// stack but different values of a chosen key, e.g. a tenant, land in
 	// separate buckets. The match below compares Signatures, and labels are on
@@ -255,27 +262,24 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 	// O(n²). Fix eventually.
 	for _, routine := range s.Goroutines {
 		var c *count
-		for key, v := range b {
+		for _, v := range b {
 			// When a match is found, this effectively drops the other goroutine ID.
-			if !key.similar(&routine.Signature, similar) {
+			if !v.signature.similar(&routine.Signature, similar) {
 				continue
 			}
 			c = v
-			if !key.equal(&routine.Signature) {
+			if !v.signature.equal(&routine.Signature) {
 				// Almost but not quite equal. There's different pointers passed
 				// around but the same values. Zap out the different values.
-				newKey := key.merge(&routine.Signature)
-				b[newKey] = c
-				delete(b, key)
+				v.signature = v.signature.merge(&routine.Signature)
 			}
 			break
 		}
 		if c == nil {
 			// Create a copy of the Signature, since it will be mutated.
-			key := &Signature{}
-			*key = routine.Signature
-			c = &count{}
-			b[key] = c
+			signature := routine.Signature
+			c = &count{signature: &signature}
+			b = append(b, c)
 		}
 		if len(c.ids) == 0 {
 			c.labels = slices.Clone(routine.Labels)
@@ -301,14 +305,14 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 		c.first = c.first || routine.First
 	}
 	bs := make([]*Bucket, 0, len(b))
-	for signature, c := range b {
+	for _, c := range b {
 		slices.Sort(c.ids)
 		slices.Sort(c.creators)
 		for i, ids := range c.ancestorCreators {
 			slices.Sort(ids)
 			c.ancestorCreators[i] = slices.Compact(ids)
 		}
-		bs = append(bs, &Bucket{Signature: *signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), AncestorCreatorIDs: c.ancestorCreators, Labels: c.labels, First: c.first})
+		bs = append(bs, &Bucket{Signature: *c.signature, IDs: c.ids, CreatorIDs: slices.Compact(c.creators), AncestorCreatorIDs: c.ancestorCreators, Labels: c.labels, First: c.first})
 	}
 	// Do reverse sort.
 	sort.SliceStable(bs, func(i, j int) bool {
@@ -327,7 +331,7 @@ func (s *Snapshot) Aggregate(similar Similarity) *Aggregated {
 			return len(r.IDs) > len(l.IDs)
 		}
 		// Buckets that differ otherwise, e.g. by their creator or ancestors,
-		// follow their lowest goroutine ID; a goroutine is in one bucket.
+		// follow their lowest goroutine ID.
 		return l.IDs[0] < r.IDs[0]
 	})
 	return &Aggregated{
@@ -529,6 +533,24 @@ const (
 	labelSet127 = labelToken + `: ` + labelToken + `(?:, ` + labelToken + `: ` + labelToken + `)*`
 )
 
+// Lines of a crash dump around the registers of a thread; see sighandler()
+// and fatalsignal() in src/runtime/signal_unix.go.
+const (
+	// registerLine is a line that dumpregs() prints: one register,
+	// "rax    0x0", or two separated by a tab, "r0   0x0\tr1   0x1". See
+	// src/runtime/signal_*.go and src/runtime/defs_plan9_*.go; every register
+	// name is lower case letters and digits.
+	registerLine = `[a-z][a-z0-9]* +0x[0-9a-f]+(?:\t[a-z][a-z0-9]* +0x[0-9a-f]+)?`
+	// The lines between the registers of a thread and the goroutines of the
+	// next thread, which receives the SIGQUIT that the previous one relays:
+	// a blank line, relaySeparator, a blank line, relaySignal, relayPC,
+	// relayCgo when the thread runs C code, and a blank line.
+	relaySeparator = `-----`
+	relaySignal    = `SIGQUIT: quit`
+	relayPC        = `PC=0x[0-9a-f]+ m=\d+ sigcode=\d+`
+	relayCgo       = `signal arrived during cgo execution`
+)
+
 // These are effectively constants.
 var (
 	// gotRoutineHeader.
@@ -558,6 +580,22 @@ var (
 	// - The compiler records "??" when a -trimpath rewrite leaves an empty
 	//   source path, see AbsFile() in src/cmd/internal/objabi/line.go.
 	reFile = regexp.MustCompile("^(?:\t| +)(\\?\\?|\\<autogenerated\\>|.+\\.(?:go|s))\\:(\\d+)(?:| \\+0x[0-9a-f]+)(?:| fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)$")
+
+	// betweenRoutine, gotRegisters, gotFileFunc, gotFileCreated,
+	// gotAncestorElided
+	// A line of the register dump that follows the goroutines of a thread.
+	reRegisters = regexp.MustCompile(`^` + registerLine + `$`)
+
+	// gotRegisters
+	// A line between the registers of a thread and the goroutines of the next
+	// one, in any order.
+	reRelayLine = regexp.MustCompile(`^(?:|` + relaySeparator + `|` + relaySignal + `|` + relayPC + `|` + relayCgo + `)$`)
+
+	// gotRegisters
+	// The held lines, each ending with "\n", before the goroutines of the next
+	// thread: the register dump, then the relay lines in the order that the
+	// runtime prints them.
+	reRelay = regexp.MustCompile(`^(?:` + registerLine + `\n)+\n` + relaySeparator + `\n\n` + relaySignal + `\n` + relayPC + `\n(?:` + relayCgo + `\n)?\n$`)
 
 	// gotRoutineHeader, gotFileFunc
 	// A frame of code outside Go that a cgo traceback registered with
@@ -620,13 +658,21 @@ const (
 
 	// Signature: ""
 	// An empty line between goroutines.
-	// from: gotFileCreated, gotFileFunc
-	// to: gotRoutineHeader, done
+	// from: gotFileFunc, gotFileCreated, gotAncestorElided, gotUnavail
+	// to: gotRoutineHeader, gotRegisters, done
 	betweenRoutine
+	// Regexp: reRegisters, reRelayLine, reRelay
+	// Signature: "rax    0x0", "-----", "SIGQUIT: quit"
+	// The register dump of a thread, then the relay lines. The lines are held
+	// until a goroutine header follows them in the order of reRelay; the
+	// snapshot otherwise ends before them.
+	// from: betweenRoutine, gotFileFunc, gotFileCreated, gotAncestorElided
+	// to: gotRoutineHeader, done
+	gotRegisters
 	// Regexp: reRoutineHeader
 	// Signature: "goroutine 1 [running]:"
 	// Goroutine header was found.
-	// from: looking
+	// from: looking, betweenRoutine, gotRegisters, gotFileFunc of goroutine 0
 	// to: gotUnavail, gotFunc, gotFileFunc
 	gotRoutineHeader
 	// Signature: "main.main()", "crashC", "main.main(...)"
@@ -639,7 +685,7 @@ const (
 	// Regexp: reCreated
 	// Signature: "created by main.init.func4"
 	// Goroutine creation line was found.
-	// from: gotFileFunc, gotAncestorElided
+	// from: gotFileFunc, gotAncestorElided, gotUnavail
 	// to: gotFileCreated
 	gotCreated
 	// Regexp: reFile, reCFile, reNonGo, reAncestor
@@ -648,19 +694,19 @@ const (
 	// from: gotRoutineHeader, gotFunc, gotFileFunc, gotFileCreated,
 	// gotAncestorElided
 	// to: gotFunc, gotFileFunc, gotCreated, gotAncestorElided, betweenRoutine,
-	// done.
+	// gotRegisters, gotRoutineHeader, done.
 	gotFileFunc
 	// Regexp: reFile
 	// Signature: "\t/foo/bar/baz.go:116 +0x35"
 	// File header was found.
 	// from: gotCreated
-	// to: gotFileFunc, betweenRoutine, done
+	// to: gotFileFunc, betweenRoutine, gotRegisters, done
 	gotFileCreated
 	// Constant: additionalFramesElided
 	// Signature: "...additional frames elided..."
 	// The runtime filled the frames of an ancestor.
 	// from: gotFileFunc
-	// to: gotCreated, gotFileFunc, betweenRoutine, done
+	// to: gotCreated, gotFileFunc, betweenRoutine, gotRegisters, done
 	gotAncestorElided
 	// Regexp: reUnavail
 	// Signature: "goroutine running on other thread; stack unavailable"
@@ -738,7 +784,8 @@ type scanningState struct {
 	state          state
 	prefix         []byte
 	goroutineIndex int
-	// pending is the raw line held in state gotFunc.
+	// pending is the raw line held in state gotFunc, or the raw lines held in
+	// state gotRegisters.
 	pending []byte
 }
 
@@ -786,55 +833,19 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	case done:
 		return false, nil
 
-	case looking, betweenRoutine:
+	case looking, betweenRoutine, gotRegisters:
 		// When looking, we could look for '^panic:' but this is more risky, there
 		// can be a lot of junk between this and the stack dump.
-		//
-		// Look for a goroutine header.
-		if match := reRoutineHeader.FindSubmatch(trimmed); match != nil {
-			set := match[5]
-			if match[4] != nil {
-				set = match[4]
-			}
-			id, idOK := atou(match[2])
-			labels, labelsOK := parseLabels(set)
-			if idOK && labelsOK {
-				// See runtime/traceback.go.
-				// "<state>, \d+ minutes, locked to thread"
-				items := bytes.Split(match[3], commaSpace)
-				sleep := 0
-				locked := false
-				for i := 1; i < len(items); i++ {
-					if bytes.Equal(items[i], lockedToThread) {
-						locked = true
-						continue
-					}
-					// Look for duration, if any.
-					if match2 := reMinutes.FindSubmatch(items[i]); match2 != nil {
-						sleep, _ = atou(match2[1])
-					}
-				}
-				g := &Goroutine{
-					State:    string(items[0]),
-					SleepMin: sleep,
-					SleepMax: sleep,
-					Locked:   locked,
-					ID:       id,
-					Labels:   labels,
-					First:    len(s.Goroutines) == 0,
-				}
-				// Increase performance by always allocating 4 goroutines minimally.
-				if s.Goroutines == nil {
-					s.Goroutines = make([]*Goroutine, 0, 4)
-				}
-				s.Goroutines = append(s.Goroutines, g)
-				s.state = gotRoutineHeader
-				s.prefix = append([]byte{}, match[1]...)
-				return true, nil
-			}
+		if s.state != looking && s.holdRegisters(line, trimmed) {
+			return true, nil
+		}
+		// The goroutines of the next thread follow the held registers only after
+		// the relay lines; without them, another dump starts.
+		if (s.state != gotRegisters || reRelay.Match(s.heldLines())) && s.scanRoutineHeader(trimmed) {
+			return true, nil
 		}
 		// Switch to race detection mode.
-		if bytes.Equal(trimmed, raceHeaderFooter) {
+		if s.state == looking && bytes.Equal(trimmed, raceHeaderFooter) {
 			// TODO(maruel): We should buffer it in case the next line is not a
 			// WARNING so we can output it back.
 			s.state = gotRaceHeader1
@@ -935,6 +946,15 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 			s.state = betweenRoutine
 			return true, nil
 		}
+		if s.holdRegisters(line, trimmed) {
+			return true, nil
+		}
+		// A thread interrupted on its system stack, which has goroutine ID 0,
+		// prints the goroutine that it runs right after the frames of that
+		// stack; see sighandler() in src/runtime/signal_unix.go.
+		if cur.ID == 0 && s.scanRoutineHeader(trimmed) {
+			return true, nil
+		}
 		if found, err := s.scanFuncLine(cur, line, trimmed); found {
 			return err == nil, err
 		}
@@ -944,6 +964,9 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	case gotFileCreated, gotAncestorElided:
 		if len(trimmed) == 0 {
 			s.state = betweenRoutine
+			return true, nil
+		}
+		if s.holdRegisters(line, trimmed) {
 			return true, nil
 		}
 		if s.state == gotAncestorElided {
@@ -1144,6 +1167,79 @@ func (s *scanningState) scanFuncLine(g *Goroutine, line, trimmed []byte) (bool, 
 	s.pending = append(s.pending[:0], line...)
 	s.state = gotFunc
 	return true, nil
+}
+
+// scanRoutineHeader parses a goroutine header and starts its goroutine. It
+// releases the held lines.
+func (s *scanningState) scanRoutineHeader(trimmed []byte) bool {
+	match := reRoutineHeader.FindSubmatch(trimmed)
+	if match == nil {
+		return false
+	}
+	set := match[5]
+	if match[4] != nil {
+		set = match[4]
+	}
+	id, idOK := atou(match[2])
+	labels, labelsOK := parseLabels(set)
+	if !idOK || !labelsOK {
+		return false
+	}
+	// See runtime/traceback.go.
+	// "<state>, \d+ minutes, locked to thread"
+	items := bytes.Split(match[3], commaSpace)
+	sleep := 0
+	locked := false
+	for i := 1; i < len(items); i++ {
+		if bytes.Equal(items[i], lockedToThread) {
+			locked = true
+			continue
+		}
+		// Look for duration, if any.
+		if match2 := reMinutes.FindSubmatch(items[i]); match2 != nil {
+			sleep, _ = atou(match2[1])
+		}
+	}
+	g := &Goroutine{
+		State:    string(items[0]),
+		SleepMin: sleep,
+		SleepMax: sleep,
+		Locked:   locked,
+		ID:       id,
+		Labels:   labels,
+		First:    len(s.Goroutines) == 0,
+	}
+	// Increase performance by always allocating 4 goroutines minimally.
+	if s.Goroutines == nil {
+		s.Goroutines = make([]*Goroutine, 0, 4)
+	}
+	s.Goroutines = append(s.Goroutines, g)
+	s.state = gotRoutineHeader
+	s.prefix = append([]byte{}, match[1]...)
+	s.pending = s.pending[:0]
+	return true
+}
+
+// holdRegisters holds a line of a register dump that follows a goroutine and,
+// once in state gotRegisters, a relay line.
+func (s *scanningState) holdRegisters(line, trimmed []byte) bool {
+	if !reRegisters.Match(trimmed) && (s.state != gotRegisters || !reRelayLine.Match(trimmed)) {
+		return false
+	}
+	s.pending = append(s.pending, line...)
+	s.state = gotRegisters
+	return true
+}
+
+// heldLines returns the lines held in state gotRegisters, each ending with
+// "\n".
+func (s *scanningState) heldLines() []byte {
+	var b []byte
+	for l := range bytes.Lines(s.pending) {
+		l, _ = trimEOL(l)
+		b = append(append(b, l...), '\n')
+	}
+	return b
 }
 
 // heldName returns the held line without its prefix and line ending.

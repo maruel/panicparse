@@ -1634,6 +1634,559 @@ func TestScanSnapshot(t *testing.T) {
 					},
 				},
 
+				// Captured from go1.27.5 on linux/amd64 with GOTRACEBACK=crash and
+				// SIGQUIT, frames and registers removed: the thread that receives
+				// the signal prints every goroutine then its registers, and relays the
+				// signal to the next thread. The registers of the last thread are the
+				// suffix.
+				{
+					name: "RegistersBetweenThreads",
+					in: []string{
+						"SIGQUIT: quit",
+						"PC=0x49a68a m=0 sigcode=0",
+						"",
+						"goroutine 1 gp=0x27d3b22161e0 m=nil [chan receive]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168 fp=0x27d3b22d2eb8 sp=0x27d3b22d2e58 pc=0x49a868",
+						"runtime.main()",
+						"\t/goroot/src/runtime/proc.go:302 +0x427 fp=0x27d3b22d2fe0 sp=0x27d3b22d2eb8 pc=0x447947",
+						"",
+						"rax    0x0",
+						"rbx    0xffffffffffffffff",
+						"rip    0x49a68a",
+						"rflags 0x202",
+						"gs     0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x480423 m=1 sigcode=0",
+						"",
+						"goroutine 0 gp=0x27d3b22165a0 m=1 mp=0x27d3b22ae008 [idle]:",
+						"runtime.sysmon()",
+						"\t/goroot/src/runtime/proc.go:6593 +0x1d2 fp=0x27d3b223ffa0 sp=0x27d3b223ff20 pc=0x453b12",
+						"runtime.mstart()",
+						"\t/goroot/src/runtime/asm_amd64.s:393 +0xa fp=0x27d3b2240000 sp=0x27d3b223fff8 pc=0x47ce6a",
+						"rax    0xfffffffffffffffc",
+						"rip    0x480423",
+						"gs     0x0",
+						"",
+					},
+					prefix: "SIGQUIT: quit\nPC=0x49a68a m=0 sigcode=0\n\n",
+					suffix: "rax    0xfffffffffffffffc\nrip    0x480423\ngs     0x0\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "chan receive",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32),
+									newCall("runtime.main", Args{}, "/goroot/src/runtime/proc.go", 302),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("runtime.sysmon", Args{}, "/goroot/src/runtime/proc.go", 6593),
+									newCall("runtime.mstart", Args{}, "/goroot/src/runtime/asm_amd64.s", 393),
+								},
+							},
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/386 with GOTRACEBACK=crash,
+				// GODEBUG=asyncpreemptoff=1 and SIGQUIT, frames, registers and a
+				// thread removed: the registers follow the creator of a goroutine.
+				{
+					name: "RegistersAfterCreated",
+					in: []string{
+						"goroutine 20 gp=0x9104648 m=4 mp=0x9100008 [running, locked to thread]:",
+						"main.main.gowrap1()",
+						"\t/gopath/src/probe/main.go:27 +0x20 fp=0x906fff0 sp=0x906ffe8 pc=0x80e56d0",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:27 +0xe5",
+						"eax    0x1",
+						"eip    0x80e544f",
+						"eflags 0x206",
+						"gs     0x63",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x80cccad m=6 sigcode=0",
+						"",
+						"goroutine 0 gp=0x9104c88 m=6 mp=0x9100808 [idle]:",
+						"runtime.templateThread()",
+						"\t/goroot/src/runtime/proc.go:3001 +0x76 fp=0x9137fcc sp=0x9137fc0 pc=0x8099a36",
+						"eax    0x1a6",
+						"",
+					},
+					suffix: "eax    0x1a6\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State:  "running",
+							Locked: true,
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 27)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 27)},
+							},
+							ID:        20,
+							CreatorID: 1,
+							First:     true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.templateThread", Args{}, "/goroot/src/runtime/proc.go", 3001)},
+							},
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64 with GOTRACEBACK=crash and
+				// SIGQUIT, frames and registers removed: the next thread runs C code.
+				{
+					name: "RegistersCgoThread",
+					in: []string{
+						"goroutine 0 gp=0x1f4eeae8f0e0 m=3 mp=0x1f4eeaf29008 [idle]:",
+						"runtime.schedule()",
+						"\t/goroot/src/runtime/proc.go:4179 +0xb1 fp=0x7643a8c9dde8 sp=0x7643a8c9dda8 pc=0x450ad1",
+						"runtime.mcall()",
+						"\t/goroot/src/runtime/asm_amd64.s:463 +0x53 fp=0x7643a8c9de60 sp=0x7643a8c9de48 pc=0x47e933",
+						"rax    0xca",
+						"gs     0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x7643f01f95ae m=4 sigcode=0",
+						"signal arrived during cgo execution",
+						"",
+						"goroutine 20 gp=0x1f4eeaf84b40 m=4 mp=0x1f4eeaf29808 [syscall]:",
+						"main._Cfunc_nap()",
+						"\t_cgo_gotypes.go:46 +0x3a fp=0x1f4eeaf217d0 sp=0x1f4eeaf217a8 pc=0x49bfda",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:17 +0x25",
+						"rax    0xfffffffffffffffc",
+						"",
+					},
+					suffix: "rax    0xfffffffffffffffc\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("runtime.schedule", Args{}, "/goroot/src/runtime/proc.go", 4179),
+									newCall("runtime.mcall", Args{}, "/goroot/src/runtime/asm_amd64.s", 463),
+								},
+							},
+							First: true,
+						},
+						{
+							State: "syscall",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 17)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main._Cfunc_nap", Args{}, "_cgo_gotypes.go", 46)},
+							},
+							ID:        20,
+							CreatorID: 1,
+						},
+					},
+				},
+
+				// The lines of RegistersBetweenThreads with the register forms of
+				// dumpregs() in src/runtime/signal_ppc64x.go, two registers per line,
+				// and src/runtime/signal_arm64.go.
+				{
+					name: "RegistersOtherArchitectures",
+					in: []string{
+						"goroutine 0 gp=0x27d3b22165a0 m=1 mp=0x27d3b22ae008 [idle]:",
+						"runtime.mstart()",
+						"\t/goroot/src/runtime/asm_amd64.s:393 +0xa fp=0x27d3b2240000 sp=0x27d3b223fff8 pc=0x47ce6a",
+						"r0   0x0\tr1   0xc00004fe78",
+						"trap 0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x480421 m=2 sigcode=0",
+						"",
+						"goroutine 0 gp=0x27d3b2216b40 m=2 mp=0x27d3b22ae808 [idle]:",
+						"runtime.mcall()",
+						"\t/goroot/src/runtime/asm_amd64.s:463 +0x53 fp=0x27d3b22c9fd8 sp=0x27d3b22c9fc0 pc=0x47cef3",
+						"r29     0xc000057f58",
+						"lr      0x0",
+						"fault   0x0",
+						"",
+					},
+					suffix: "r29     0xc000057f58\nlr      0x0\nfault   0x0\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.mstart", Args{}, "/goroot/src/runtime/asm_amd64.s", 393)},
+							},
+							First: true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.mcall", Args{}, "/goroot/src/runtime/asm_amd64.s", 463)},
+							},
+						},
+					},
+				},
+
+				// A goroutine header releases the lines held before it, also when no
+				// Go function follows.
+				{
+					name: "RegistersBeforeNonGo",
+					in: []string{
+						"goroutine 0 gp=0x27d3b22165a0 m=1 mp=0x27d3b22ae008 [idle]:",
+						"runtime.mstart()",
+						"\t/goroot/src/runtime/asm_amd64.s:393 +0xa fp=0x27d3b2240000 sp=0x27d3b223fff8 pc=0x47ce6a",
+						"rax    0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x485981 m=2 sigcode=0",
+						"signal arrived during cgo execution",
+						"",
+						"goroutine 0 gp=0x27d3b2216b40 m=2 mp=0x27d3b22ae808 [idle]:",
+						"non-Go function at pc=0x485981",
+						"rax    0xca",
+						"",
+					},
+					suffix: "rax    0xca\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.mstart", Args{}, "/goroot/src/runtime/asm_amd64.s", 393)},
+							},
+							First: true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{Calls: []Call{{PC: 0x485981}}},
+						},
+					},
+				},
+
+				// The snapshot ends before a register dump that no goroutine follows.
+				{
+					name: "RegistersNotFollowed",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168",
+						"",
+						"rax    0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"exit status 2",
+						"",
+					},
+					suffix: "rax    0x0\n\n-----\n\nSIGQUIT: quit\nexit status 2\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Only a register dump starts the lines between threads.
+				{
+					name: "SeparatorWithoutRegisters",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168",
+						"",
+						"-----",
+						"",
+						"goroutine 0 [idle]:",
+						"runtime.mstart()",
+						"\t/goroot/src/runtime/asm_amd64.s:393 +0xa",
+						"",
+					},
+					suffix: "-----\n\ngoroutine 0 [idle]:\nruntime.mstart()\n\t/goroot/src/runtime/asm_amd64.s:393 +0xa\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// A race report does not start after a register dump.
+				{
+					name: "RegistersThenRace",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168",
+						"rax    0x0",
+						string(raceHeaderFooter),
+						"",
+					},
+					suffix: "rax    0x0\n" + string(raceHeaderFooter) + "\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64 with GOTRACEBACK=crash and
+				// SIGQUIT, frames and registers removed: a thread interrupted on its
+				// system stack prints the goroutine that it runs right after the
+				// frames of that stack.
+				{
+					name: "RegistersSystemStack",
+					in: []string{
+						"goroutine 0 gp=0x31ddd934d2c0 m=4 mp=0x31ddd93e5008 [idle]:",
+						"runtime.systemstack(0x0)",
+						"\t/goroot/src/runtime/asm_amd64.s:531 +0x4a fp=0x31ddd941bfd8 sp=0x31ddd941bfc8 pc=0x47a8ca",
+						"goroutine 4 gp=0x31ddd934cf00 m=4 mp=0x31ddd93e5008 [running]:",
+						"runtime.systemstack_switch()",
+						"\t/goroot/src/runtime/asm_amd64.s:481 +0x8 fp=0x31ddd9495ee0 sp=0x31ddd9495ed0 pc=0x47a868",
+						"runtime.gcenable.gowrap2()",
+						"\t/goroot/src/runtime/mgc.go:215 +0x17 fp=0x31ddd9495fe0 sp=0x31ddd9495fc8 pc=0x470797",
+						"created by runtime.gcenable in goroutine 1",
+						"\t/goroot/src/runtime/mgc.go:215 +0xa5",
+						"rax    0xca",
+						"",
+					},
+					suffix: "rax    0xca\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.systemstack", Args{Values: []Arg{{}}}, "/goroot/src/runtime/asm_amd64.s", 531)},
+							},
+							First: true,
+						},
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("runtime.gcenable", Args{}, "/goroot/src/runtime/mgc.go", 215)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("runtime.systemstack_switch", Args{}, "/goroot/src/runtime/asm_amd64.s", 481),
+									newCall("runtime.gcenable.gowrap2", Args{}, "/goroot/src/runtime/mgc.go", 215),
+								},
+							},
+							ID:        4,
+							CreatorID: 1,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 and go1.24.0 on linux/amd64: debug.PrintStack
+				// called twice ends each stack without a blank line; only goroutine 0
+				// of a thread on its system stack continues with a header.
+				{
+					name: "PrintStackTwice",
+					in: []string{
+						"goroutine 1 [running]:",
+						"runtime/debug.Stack()",
+						"\t/goroot/src/runtime/debug/stack.go:26 +0x5e",
+						"runtime/debug.PrintStack()",
+						"\t/goroot/src/runtime/debug/stack.go:18 +0x13",
+						"main.a(...)",
+						"\t/gopath/src/probe/main.go:12",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:36 +0x254",
+						"goroutine 1 [running]:",
+						"runtime/debug.Stack()",
+						"\t/goroot/src/runtime/debug/stack.go:26 +0x5e",
+						"",
+					},
+					suffix: "goroutine 1 [running]:\nruntime/debug.Stack()\n\t/goroot/src/runtime/debug/stack.go:26 +0x5e\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{
+									newCall("runtime/debug.Stack", Args{}, "/goroot/src/runtime/debug/stack.go", 26),
+									newCall("runtime/debug.PrintStack", Args{}, "/goroot/src/runtime/debug/stack.go", 18),
+									newCall("main.a", Args{Elided: true}, "/gopath/src/probe/main.go", 12),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 36),
+								},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// Captured from two runs of a go1.27.5 linux/amd64 program with
+				// GOTRACEBACK=all and SIGQUIT, frames and registers removed: the
+				// runtime relays no signal, so the next dump starts without "-----"
+				// and the registers end the first one.
+				{
+					name: "RegistersTwoDumps",
+					in: []string{
+						"goroutine 11 gp=0x3e56065821e0 m=nil [chan receive]:",
+						"main.main.gowrap2()",
+						"\t/gopath/src/probe/main.go:28 +0x34 fp=0x3e56064b6fe0 sp=0x3e56064b6fb8 pc=0x49a8b4",
+						"",
+						"rax    0xca",
+						"gs     0x0",
+						"SIGQUIT: quit",
+						"PC=0x480421 m=0 sigcode=0",
+						"",
+						"goroutine 0 gp=0x574560 m=0 mp=0x575320 [idle]:",
+						"runtime.mPark(...)",
+						"\t/goroot/src/runtime/proc.go:1985",
+						"",
+					},
+					suffix: "rax    0xca\ngs     0x0\nSIGQUIT: quit\nPC=0x480421 m=0 sigcode=0\n\n" +
+						"goroutine 0 gp=0x574560 m=0 mp=0x575320 [idle]:\nruntime.mPark(...)\n\t/goroot/src/runtime/proc.go:1985\n",
+					want: []*Goroutine{
+						{
+							State: "chan receive",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.gowrap2", Args{}, "/gopath/src/probe/main.go", 28)},
+							},
+							ID:    11,
+							First: true,
+						},
+					},
+				},
+
+				// The relay lines continue the snapshot only in the order that the
+				// runtime prints them.
+				{
+					name: "RegistersRelayOutOfOrder",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168",
+						"rax    0x0",
+						"",
+						"SIGQUIT: quit",
+						"-----",
+						"",
+						"PC=0x480423 m=1 sigcode=0",
+						"",
+						"goroutine 0 [idle]:",
+						"",
+					},
+					suffix: "rax    0x0\n\nSIGQUIT: quit\n-----\n\nPC=0x480423 m=1 sigcode=0\n\ngoroutine 0 [idle]:\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
+				// The lines of RegistersBetweenThreads, shortened, with CRLF line
+				// endings.
+				{
+					name: "RegistersWithCarriageReturn",
+					in: []string{strings.Join([]string{
+						"goroutine 1 gp=0x27d3b22161e0 m=nil [chan receive]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168 fp=0x27d3b22d2eb8 sp=0x27d3b22d2e58 pc=0x49a868",
+						"",
+						"rax    0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x480423 m=1 sigcode=0",
+						"",
+						"goroutine 0 gp=0x27d3b22165a0 m=1 mp=0x27d3b22ae008 [idle]:",
+						"runtime.mstart()",
+						"\t/goroot/src/runtime/asm_amd64.s:393 +0xa fp=0x27d3b2240000 sp=0x27d3b223fff8 pc=0x47ce6a",
+						"rax    0xfffffffffffffffc",
+						"",
+					}, "\r\n")},
+					suffix: "rax    0xfffffffffffffffc\r\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "chan receive",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.mstart", Args{}, "/goroot/src/runtime/asm_amd64.s", 393)},
+							},
+						},
+					},
+				},
+
+				// A race report after goroutines ends their snapshot.
+				{
+					name: "GoroutinesThenRace",
+					in: []string{
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:32 +0x168",
+						"",
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x00c0000e4030 by goroutine 7:",
+						"",
+					},
+					suffix: string(raceHeaderFooter) + "\n" + string(raceHeader) + "\nRead at 0x00c0000e4030 by goroutine 7:\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 32)},
+							},
+							ID:    1,
+							First: true,
+						},
+					},
+				},
+
 				// Lines end with CRLF, e.g. when copied from a Windows terminal.
 				{
 					name:   "WithCarriageReturn",
@@ -3719,6 +4272,35 @@ func TestSnapshot(t *testing.T) {
 				}
 				compareBuckets(t, want, s.Aggregate(AnyValue).Buckets)
 			})
+		})
+		t.Run("Goroutine0", func(t *testing.T) {
+			t.Parallel()
+			// A crash dump prints goroutine 0 of each thread; buckets that only
+			// differ by their arguments keep the order of the dump.
+			const n = 32
+			data := make([]string, 0, 4*n)
+			want := make([]*Bucket, 0, n)
+			for i := range n {
+				data = append(data,
+					"goroutine 0 gp=0x9104c88 m=6 mp=0x9100808 [idle]:",
+					fmt.Sprintf("runtime.mcall(0x%x)", i+1),
+					"\t/goroot/src/runtime/asm_386.s:296 +0x4c",
+					"",
+				)
+				want = append(want, &Bucket{
+					State: "idle",
+					Stack: Stack{
+						Calls: []Call{newCall("runtime.mcall", Args{Values: []Arg{{Value: uint64(i + 1)}}}, "/goroot/src/runtime/asm_386.s", 296)},
+					},
+					IDs:   []int{0},
+					First: i == 0,
+				})
+			}
+			s, _, err := ScanSnapshot(bytes.NewBufferString(strings.Join(data, "\n")), io.Discard, defaultOpts())
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			compareBuckets(t, want, s.Aggregate(ExactLines).Buckets)
 		})
 		t.Run("DeadlockPanic", func(t *testing.T) {
 			t.Parallel()

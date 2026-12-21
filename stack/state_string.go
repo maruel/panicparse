@@ -11,28 +11,29 @@ func _() {
 	_ = x[looking-0]
 	_ = x[done-1]
 	_ = x[betweenRoutine-2]
-	_ = x[gotRoutineHeader-3]
-	_ = x[gotFunc-4]
-	_ = x[gotCreated-5]
-	_ = x[gotFileFunc-6]
-	_ = x[gotFileCreated-7]
-	_ = x[gotAncestorElided-8]
-	_ = x[gotUnavail-9]
-	_ = x[gotRaceHeader1-10]
-	_ = x[gotRaceHeader2-11]
-	_ = x[gotRaceOperationHeader-12]
-	_ = x[gotRaceOperationFunc-13]
-	_ = x[gotRaceOperationFile-14]
-	_ = x[betweenRaceOperations-15]
-	_ = x[gotRaceGoroutineHeader-16]
-	_ = x[gotRaceGoroutineFunc-17]
-	_ = x[gotRaceGoroutineFile-18]
-	_ = x[betweenRaceGoroutines-19]
+	_ = x[gotRegisters-3]
+	_ = x[gotRoutineHeader-4]
+	_ = x[gotFunc-5]
+	_ = x[gotCreated-6]
+	_ = x[gotFileFunc-7]
+	_ = x[gotFileCreated-8]
+	_ = x[gotAncestorElided-9]
+	_ = x[gotUnavail-10]
+	_ = x[gotRaceHeader1-11]
+	_ = x[gotRaceHeader2-12]
+	_ = x[gotRaceOperationHeader-13]
+	_ = x[gotRaceOperationFunc-14]
+	_ = x[gotRaceOperationFile-15]
+	_ = x[betweenRaceOperations-16]
+	_ = x[gotRaceGoroutineHeader-17]
+	_ = x[gotRaceGoroutineFunc-18]
+	_ = x[gotRaceGoroutineFile-19]
+	_ = x[betweenRaceGoroutines-20]
 }
 
-const _state_name = "lookingdonebetweenRoutinegotRoutineHeadergotFuncgotCreatedgotFileFuncgotFileCreatedgotAncestorElidedgotUnavailgotRaceHeader1gotRaceHeader2gotRaceOperationHeadergotRaceOperationFuncgotRaceOperationFilebetweenRaceOperationsgotRaceGoroutineHeadergotRaceGoroutineFuncgotRaceGoroutineFilebetweenRaceGoroutines"
+const _state_name = "lookingdonebetweenRoutinegotRegistersgotRoutineHeadergotFuncgotCreatedgotFileFuncgotFileCreatedgotAncestorElidedgotUnavailgotRaceHeader1gotRaceHeader2gotRaceOperationHeadergotRaceOperationFuncgotRaceOperationFilebetweenRaceOperationsgotRaceGoroutineHeadergotRaceGoroutineFuncgotRaceGoroutineFilebetweenRaceGoroutines"
 
-var _state_index = [...]uint16{0, 7, 11, 25, 41, 48, 58, 69, 83, 100, 110, 124, 138, 160, 180, 200, 221, 243, 263, 283, 304}
+var _state_index = [...]uint16{0, 7, 11, 25, 37, 53, 60, 70, 81, 95, 112, 122, 136, 150, 172, 192, 212, 233, 255, 275, 295, 316}
 
 func (i state) String() string {
 	idx := int(i) - 0
