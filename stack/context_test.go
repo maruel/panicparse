@@ -5591,7 +5591,13 @@ func TestSnapshot(t *testing.T) {
 			// of the module.
 			t.Run("packages", func(t *testing.T) {
 				t.Parallel()
-				root := t.TempDir()
+				// The go command resolves the module root through symbolic links and
+				// rejects a package directory given through one, as the temporary
+				// directory is on macOS.
+				root, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
 				createTree(t, root, map[string]string{
 					"go.mod": "module main\n\ngo 1.24\n",
 					"main.go": `package main
