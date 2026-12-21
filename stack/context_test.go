@@ -3424,7 +3424,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "main",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: _cgo_gotypes.go<br>Func: main._Cfunc_crashC\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///_cgo_gotypes.go\">_cgo_gotypes.go:46</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: _cgo_gotypes.go<br>Func: main._Cfunc_crashC\n<br>Location: LocationUnknown\n</span>\n_cgo_gotypes.go:46\n",
 			},
 			{
 				// The main of a test binary; go test trims its object directory.
@@ -3465,7 +3465,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "main",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: x/_testmain.go<br>Func: main.d\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///x/_testmain.go\">_testmain.go:1</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: x/_testmain.go<br>Func: main.d\n<br>Location: LocationUnknown\n</span>\n_testmain.go:1\n",
 			},
 			{
 				// A //line _testmain.go:1 directive in a package other than main with
@@ -3486,7 +3486,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "example.com/line/q",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: _testmain.go<br>Func: example.com/line/q.F\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///_testmain.go\">_testmain.go:1</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: _testmain.go<br>Func: example.com/line/q.F\n<br>Location: LocationUnknown\n</span>\n_testmain.go:1\n",
 			},
 			{
 				// go1.27.5 and go1.24.0 with go build -gcflags=-trimpath=$PWD/unknown.
@@ -3505,7 +3505,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "main",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: main.go<br>Func: main.crash\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///main.go\">main.go:4</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: main.go<br>Func: main.crash\n<br>Location: LocationUnknown\n</span>\nmain.go:4\n",
 			},
 			{
 				// A //line x/c.go:1 directive with -gcflags=-trimpath=$PWD. go1.27.5
@@ -3525,7 +3525,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "main",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: x/c.go<br>Func: main.c\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///x/c.go\">c.go:1</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: x/c.go<br>Func: main.c\n<br>Location: LocationUnknown\n</span>\nc.go:1\n",
 			},
 			{
 				// go1.27.5 and go1.24.0 with go build -trimpath.
@@ -3543,7 +3543,7 @@ func TestScanSnapshot(t *testing.T) {
 						ImportPath:    "main",
 					},
 				},
-				"\n<span class=\"tooltip\">SrcPath: example.com/probe/autogen/main.go<br>Func: main.main\n<br>Location: LocationUnknown\n</span>\n<a href=\"file:///example.com/probe/autogen/main.go\">main.go:14</a>\n",
+				"\n<span class=\"tooltip\">SrcPath: example.com/probe/autogen/main.go<br>Func: main.main\n<br>Location: LocationUnknown\n</span>\nmain.go:14\n",
 			},
 		}
 		for _, line := range data {
@@ -6900,6 +6900,27 @@ func main() {
 				}
 			}
 		})
+		t.Run("creator_link", func(t *testing.T) {
+			t.Parallel()
+			in := "goroutine 6 [IO wait]:\n" +
+				"net/http.(*conn).serve(0x1)\n" +
+				"\t/goroot/src/net/http/server.go:2100 +0x1\n" +
+				"created by net/http.(*Server).Serve in goroutine 1\n" +
+				"\t/goroot/src/net/http/server.go:3500 +0x2\n"
+			s, _, err := ScanSnapshot(strings.NewReader(in), io.Discard, defaultOpts())
+			compareErr(t, io.EOF, err)
+			buf := bytes.Buffer{}
+			if err := s.ToHTML(&buf, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := `<span class="created">Created by: <span class="call hastooltip"><span class="tooltip">` +
+				"SrcPath: /goroot/src/net/http/server.go<br>Func: net/http.(*Server).Serve\n<br>Location: LocationUnknown\n" +
+				`</span><a href="file:///goroot/src/net/http/server.go">server.go:3500</a> <span class="FuncLocationUnknown Exported">` +
+				"\n" + `<a href="https://pkg.go.dev/net/http#Server.Serve">http.(*Server).Serve</a></span>()` + "\n</span> in goroutine 1</span>"
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("HTML misses %q", want)
+			}
+		})
 		t.Run("ancestors", func(t *testing.T) {
 			t.Parallel()
 			buf := bytes.Buffer{}
@@ -6919,10 +6940,10 @@ func main() {
 			// The stack of an ancestor follows its summary; the runtime prints no
 			// argument.
 			wantStack := "</summary><table class=\"stack\"><tr>\n" +
-				"<td>0</td>\n<td>\n<a href=\"https://godoc.org/main\">main</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<td>0</td>\n<td>\nmain\n</td>\n<td class=\"hastooltip\">\n" +
 				"<span class=\"tooltip\">SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n</span>\n" +
-				"<a href=\"file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go\">main.go:204</a>\n</td>\n" +
-				"<td>\n<span class=\"FuncMain Exported\"><a href=\"https://godoc.org/main\">panicGoroutineCreators</a></span>(<span class=\"args\"><span>…</span></span>)\n</td>\n" +
+				"<a href=\"file:///gopath/src/github.com/maruel/panicparse/cmd/panic/main.go\">main.go:204</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncMain Exported\">panicGoroutineCreators</span>(<span class=\"args\"><span>…</span></span>)\n</td>\n" +
 				"</tr></table></details>"
 			_, last, _ := strings.Cut(buf.String(), "<summary>Originating from goroutine 1")
 			last, _, _ = strings.Cut(last, "</details>")
@@ -6955,13 +6976,13 @@ func main() {
 				"</tr><tr>\n" +
 				"<td>1</td>\n<td>\n\n</td>\n<td class=\"hastooltip\">\n" +
 				"<span class=\"tooltip\">SrcPath: /src/cgprobe/c.c<br>Func: crashC2\n<br>Location: LocationUnknown\n</span>\n" +
-				"<a href=\"file:////src/cgprobe/c.c\">c.c:89</a>\n</td>\n" +
+				"<a href=\"file:///src/cgprobe/c.c\">c.c:89</a>\n</td>\n" +
 				"<td>\n<span class=\"FuncLocationUnknown\">crashC2</span> pc=0x485c3e\n</td>\n" +
 				"</tr><tr>\n" +
-				"<td>2</td>\n<td>\n<a href=\"https://godoc.org/runtime\">runtime</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<td>2</td>\n<td>\n<a href=\"https://pkg.go.dev/runtime\">runtime</a>\n</td>\n<td class=\"hastooltip\">\n" +
 				"<span class=\"tooltip\">SrcPath: /goroot/src/runtime/cgocall.go<br>Func: runtime.cgocall\n<br>Location: LocationUnknown\n</span>\n" +
-				"<a href=\"file:////goroot/src/runtime/cgocall.go\">cgocall.go:167</a>\n</td>\n" +
-				"<td>\n<span class=\"FuncLocationUnknown\"><a href=\"https://godoc.org/runtime\">cgocall</a></span>(<span class=\"args\"><span>0x48584b, 0x1ada84f1be88</span></span>)\n</td>\n" +
+				"<a href=\"file:///goroot/src/runtime/cgocall.go\">cgocall.go:167</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown\"><a href=\"https://pkg.go.dev/runtime\">cgocall</a></span>(<span class=\"args\"><span>0x48584b, 0x1ada84f1be88</span></span>)\n</td>\n" +
 				"</tr></table>"
 			_, got, _ := strings.Cut(buf.String(), "<table class=\"stack\">")
 			got, _, _ = strings.Cut(got, "</table>")
@@ -6988,10 +7009,10 @@ func main() {
 				t.Fatal(err)
 			}
 			want := "<table class=\"stack\"><tr>\n" +
-				"<td>0</td>\n<td>\n<a href=\"https://godoc.org/testing#M.Run\">testing</a>\n</td>\n<td class=\"hastooltip\">\n" +
+				"<td>0</td>\n<td>\n<a href=\"https://pkg.go.dev/testing#M.Run\">testing</a>\n</td>\n<td class=\"hastooltip\">\n" +
 				"<span class=\"tooltip\">SrcPath: /goroot/src/testing/testing.go<br>Func: testing.(*M).Run\n<br>Location: LocationUnknown\n</span>\n" +
-				"<a href=\"file:////goroot/src/testing/testing.go\">testing.go:2602</a>\n</td>\n" +
-				"<td>\n<span class=\"FuncLocationUnknown Exported\"><a href=\"https://godoc.org/testing#M.Run\">(*M).Run</a></span>(<span class=\"args\"><span>0x2235b9c083c0</span></span>)\n</td>\n" +
+				"<a href=\"file:///goroot/src/testing/testing.go\">testing.go:2602</a>\n</td>\n" +
+				"<td>\n<span class=\"FuncLocationUnknown Exported\"><a href=\"https://pkg.go.dev/testing#M.Run\">(*M).Run</a></span>(<span class=\"args\"><span>0x2235b9c083c0</span></span>)\n</td>\n" +
 				"</tr><tr>\n" +
 				"<td>1</td>\n<td>\nmain\n</td>\n<td class=\"hastooltip\">\n" +
 				"<span class=\"tooltip\">SrcPath: _testmain.go (generated by go test)<br>Func: main.main\n<br>Location: Stdlib\n</span>\n" +
@@ -7950,8 +7971,8 @@ func getHeadersSnapshot(t *testing.T) *Snapshot {
 // getAncestorsSnapshot.
 const ancestorsCreatedBy = ` <span class="created">Created by: <span class="call hastooltip"><span class="tooltip">` +
 	"SrcPath: /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go<br>Func: main.panicGoroutineCreators\n<br>Location: LocationUnknown\n" +
-	`</span><a href="file:////gopath/src/github.com/maruel/panicparse/cmd/panic/main.go">main.go:204</a> <span class="FuncMain Exported">` +
-	"\n" + `<a href="https://godoc.org/main">main.panicGoroutineCreators</a></span>()` + "\n</span></span>"
+	`</span><a href="file:///gopath/src/github.com/maruel/panicparse/cmd/panic/main.go">main.go:204</a> <span class="FuncMain Exported">` +
+	"\n" + `main.panicGoroutineCreators</span>()` + "\n</span></span>"
 
 // reAncestorSummary matches the summary of an ancestor in the HTML output.
 var reAncestorSummary = regexp.MustCompile(`(?s)<details class="ancestor"><summary>(.*?)</summary>`)

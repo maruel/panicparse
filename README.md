@@ -56,8 +56,8 @@ panicparse helps make sense of Go crash dumps:
 
 `pp` streams its stdin to stdout as long as it doesn't detect any panic.
 `panic()` and Go's native deadlock detector [print to
-stderr](https://golang.org/src/runtime/panic1.go) via the native [`print()`
-function](https://golang.org/pkg/builtin/#print).
+stderr](https://go.dev/src/runtime/print.go) via the native [`print()`
+function](https://pkg.go.dev/builtin#print).
 
 
 **Bash v4** or **zsh**: `|&` tells the shell to redirect stderr to stdout,
@@ -119,7 +119,7 @@ Run `go tool compile -help` to get the full list of valid values for -gcflags.
 
 ### GOTRACEBACK
 
-By default, [`GOTRACEBACK`](https://golang.org/pkg/runtime/) defaults to
+By default, [`GOTRACEBACK`](https://pkg.go.dev/runtime#hdr-Environment_Variables) defaults to
 `single`, which means that a panic will only return the current goroutine trace
 alone. To get all goroutines trace and not just the crashing one, set the
 environment variable:

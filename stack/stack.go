@@ -15,8 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
+	"html/template"
 	"iter"
 	"net/url"
+	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -131,6 +135,24 @@ func (f *Func) Init(raw string) error {
 // String returns Complete.
 func (f *Func) String() string {
 	return f.Complete
+}
+
+// symbol returns the anchor of the function f on the documentation page of its
+// package, or "" when the page does not document f. pkg.go.dev documents
+// exported functions as F and exported methods of exported types as T.M,
+// without type arguments, and no function of a command.
+func (f *Func) symbol() template.URL {
+	if !f.IsExported {
+		return ""
+	}
+	s := reMethodSymbol.ReplaceAllString(cutTypeArgs(f.Name), "$1$2")
+	for e := range strings.SplitSeq(s, ".") {
+		if !token.IsIdentifier(e) || !token.IsExported(e) {
+			return ""
+		}
+	}
+	//nolint:gosec // The identifiers are escaped.
+	return template.URL(url.QueryEscape(s))
 }
 
 // Arg is an argument on a Call.
@@ -525,6 +547,93 @@ func (c *Call) init(srcPath string, line int) {
 // starts with "_" (matchFile in go/build), so no user package holds this file.
 func (c *Call) isTestMain() bool {
 	return c.Func.IsPkgMain && c.RemoteSrcPath == "_testmain.go"
+}
+
+// funcClass returns the CSS classes of the function of c.
+func (c *Call) funcClass() string {
+	if c.Func.IsPkgMain {
+		return "FuncMain Exported"
+	}
+	s := "Func" + c.Location.String()
+	if c.Func.IsExported {
+		s += " Exported"
+	}
+	return s
+}
+
+// pkgURL returns the link to the documentation of the package of c on
+// pkg.go.dev, with the anchor of the function when the page documents it, or
+// "" for a frame of code outside Go, of the test main, or of a package that
+// has no page.
+//
+// The link of the standard library has no version since the dump does not
+// print its Go version. The latest page documents the exported symbols of the
+// previous releases, except of internal packages, which can move.
+func (c *Call) pkgURL() template.URL {
+	if c.PC != 0 || c.isTestMain() {
+		return ""
+	}
+	// pkg.go.dev documents no test file. An external test package is in the
+	// directory of the package that it tests.
+	isTest := strings.HasSuffix(c.SrcName, "_test.go")
+	imp := cutVendor(c.Func.ImportPath)
+	if isTest {
+		imp = strings.TrimSuffix(imp, "_test")
+	}
+	// Path guessing finds the package of a name without one, e.g. "panic", the
+	// import path of a main package and of files listed on the command line, and
+	// the module version of a module cache path. The function name tells the
+	// package of a function that a //go:linkname directive places in another
+	// directory, e.g. time.Sleep in runtime.
+	if g := unescapeModPath(cutVendor(c.ImportPath)); imp == "" || imp == "main" || imp == "command-line-arguments" || cutVersion(g) == imp {
+		imp = g
+	}
+	// pkg.go.dev serves the modules that the go command can download, whose path
+	// starts with a domain name (CheckPath in golang.org/x/mod/module), and the
+	// standard library and the Go toolchain, whose first path element is one of
+	// [stdFirst]. A package without domain name of another program whose first
+	// path element is one of these, e.g. "log/x", gets a link that does not
+	// resolve.
+	// The toolchain names generated code with a ':', e.g. "type:".
+	first, _, _ := strings.Cut(imp, "/")
+	if _, std := stdFirst[first]; strings.Contains(imp, ":") || !std && !strings.Contains(first, ".") {
+		return ""
+	}
+	u := "https://pkg.go.dev/" + escape(imp)
+	if s := c.Func.symbol(); s != "" && !isTest {
+		u += "#" + s
+	}
+	return u
+}
+
+// srcURL returns the link to the source line of c on the web, or the file URL
+// of an absolute source path, or "".
+func (c *Call) srcURL() template.URL {
+	if c.isTestMain() {
+		return ""
+	}
+	var u template.URL
+	switch c.Location {
+	case Stdlib:
+		// The dump does not print its Go version; the source is of the version of
+		// this process.
+		//nolint:gosec // Each value is escaped.
+		return template.URL(fmt.Sprintf("https://github.com/golang/go/blob/%s/src/%s#L%d", url.QueryEscape(runtime.Version()), escape(c.RelSrcPath), c.Line))
+	case GOPATH:
+		u = repoURL(cutVendor(c.RelSrcPath), c.Line)
+	case GoPkg:
+		u = repoURL(unescapeModPath(c.RelSrcPath), c.Line)
+	default:
+		// The files of a local module, including its vendor directory, which
+		// records no version, are local files.
+	}
+	if u != "" {
+		return u
+	}
+	if c.LocalSrcPath != "" {
+		return fileURL(c.LocalSrcPath)
+	}
+	return fileURL(c.RemoteSrcPath)
 }
 
 // updateLocations initializes LocalSrcPath, RelSrcPath, Location and ImportPath.
@@ -1147,6 +1256,71 @@ func (l *Label) String() string {
 }
 
 // Private stuff.
+
+// stdFirst holds the first elements of the import paths of the standard
+// library and of the Go toolchain, whose packages are all below "cmd":
+// "go list std cmd" of Go 1.24.0 and 1.27.5, the same for GOOS linux, darwin,
+// windows and freebsd, with and without GOEXPERIMENT=boringcrypto.
+// TestCall fails when the running toolchain lists another element. An element
+// that a newer toolchain removes stays: dumps of older versions use it.
+var stdFirst = map[string]struct{}{
+	"archive":   {},
+	"bufio":     {},
+	"bytes":     {},
+	"cmd":       {},
+	"cmp":       {},
+	"compress":  {},
+	"container": {},
+	"context":   {},
+	"crypto":    {},
+	"database":  {},
+	"debug":     {},
+	"embed":     {},
+	"encoding":  {},
+	"errors":    {},
+	"expvar":    {},
+	"flag":      {},
+	"fmt":       {},
+	"go":        {},
+	"hash":      {},
+	"html":      {},
+	"image":     {},
+	"index":     {},
+	"internal":  {},
+	"io":        {},
+	"iter":      {},
+	"log":       {},
+	"maps":      {},
+	"math":      {},
+	"mime":      {},
+	"net":       {},
+	"os":        {},
+	"path":      {},
+	"plugin":    {},
+	"reflect":   {},
+	"regexp":    {},
+	"runtime":   {},
+	"slices":    {},
+	"sort":      {},
+	"strconv":   {},
+	"strings":   {},
+	"structs":   {},
+	"sync":      {},
+	"syscall":   {},
+	"testing":   {},
+	"text":      {},
+	"time":      {},
+	"unicode":   {},
+	"unique":    {},
+	"unsafe":    {},
+	"uuid":      {},
+	"vendor":    {},
+	"weak":      {},
+}
+
+// reMethodSymbol matches a method name and captures its type and method, e.g.
+// "(*T).M".
+var reMethodSymbol = regexp.MustCompile(`^\(\*?([^)]+)\)(\..+)$`)
 
 // quoteLabel formats a label key or value for [Label.String].
 func quoteLabel(s string) string {

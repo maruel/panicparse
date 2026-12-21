@@ -2,7 +2,7 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
-// Tests stack functions, call signatures, arguments, and goroutine comparisons.
+// Tests functions, calls, their links, signatures, arguments, and goroutines.
 
 package stack
 
@@ -14,10 +14,13 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"html/template"
 	"io"
 	"log"
 	"math/bits"
+	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -319,6 +322,84 @@ func TestFunc(t *testing.T) {
 			}
 		}
 	})
+	t.Run("symbol", func(t *testing.T) {
+		t.Parallel()
+		data := []struct {
+			in   Func
+			want template.URL
+		}{
+			{
+				newFunc("github.com/mattn/go-colorable.(*NonColorable).Write"),
+				"NonColorable.Write",
+			},
+			{
+				newFunc("golang.org/x/sys/unix.Nanosleep"),
+				"Nanosleep",
+			},
+			{
+				Func{},
+				"",
+			},
+			{
+				// A command documents no function.
+				newFunc("main.main"),
+				"",
+			},
+			{
+				newFunc("main.baz"),
+				"",
+			},
+			{
+				// An unexported type is not documented.
+				newFunc("example.com/probe/lib.(*server).Serve"),
+				"",
+			},
+			{
+				newFunc("example.com/probe/lib.T.M-fm"),
+				"",
+			},
+			{
+				newFunc("example.com/probe/lib.Closures.func1"),
+				"",
+			},
+			{
+				newFunc("example.com/probe/lib.T.Gm[...]"),
+				"T.Gm",
+			},
+			{
+				newFunc("example.com/probe/lib.(*G[...]).Pm[...]"),
+				"G.Pm",
+			},
+			{
+				newFunc("example.com/probe/lib.Ä"),
+				"%C3%84",
+			},
+			{
+				newFunc("example.com/probe/lib.Gen[...]"),
+				"Gen",
+			},
+			{
+				newFunc("example.com/probe/lib.(*G[...]).M"),
+				"G.M",
+			},
+			{
+				newFunc("example.com/probe/lib.GenP[go.shape.struct { example.com/probe/lib.x int }]"),
+				"GenP",
+			},
+			{
+				newFunc(`example.com/probe/alg.Gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`),
+				"Gen",
+			},
+		}
+		for i, line := range data {
+			t.Run(strconv.Itoa(i), func(t *testing.T) {
+				t.Parallel()
+				if s := line.in.symbol(); s != line.want {
+					t.Fatalf("%q != %q", s, line.want)
+				}
+			})
+		}
+	})
 }
 
 func TestCall(t *testing.T) {
@@ -475,6 +556,566 @@ func TestCall(t *testing.T) {
 				}
 				compareString(t, line.LocalSrcPath, c.LocalSrcPath)
 				compareString(t, line.RelSrcPath, c.RelSrcPath)
+			})
+		}
+	})
+	ver := url.QueryEscape(runtime.Version())
+	// The file URL of an absolute path is "file:///" followed by the path
+	// without its leading '/', on Windows "c:/...".
+	localURL := func(p string) template.URL {
+		return template.URL("file:///" + strings.TrimPrefix(p, "/")) //nolint:gosec // Built from the test's paths.
+	}
+	modRoot := ""
+	for r := range gomods {
+		modRoot = r
+	}
+	links := []struct {
+		name   string
+		c      Call
+		url    template.URL
+		pkgURL template.URL
+		loc    Location
+	}{
+		{
+			"stdlib",
+			newCallLocal(
+				"net/http.(*Server).Serve",
+				Args{},
+				goroot+"/src/net/http/server.go",
+				2933),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/net/http/server.go#L2933"), //nolint:gosec // Built from the local toolchain version.
+			"https://pkg.go.dev/net/http#Server.Serve",
+			Stdlib,
+		},
+		{
+			// A test file is not documented.
+			"stdlib_test",
+			newCallLocal(
+				"net/http_test.TestServe",
+				Args{},
+				goroot+"/src/net/http/serve_test.go",
+				10),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/net/http/serve_test.go#L10"), //nolint:gosec // Built from the local toolchain version.
+			"https://pkg.go.dev/net/http",
+			Stdlib,
+		},
+		{
+			// The runtime prints gopanic as "panic", without its package.
+			"stdlib_panic",
+			newCallLocal(
+				"panic",
+				Args{},
+				goroot+"/src/runtime/panic.go",
+				800),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/runtime/panic.go#L800"), //nolint:gosec // Built from the local toolchain version.
+			"https://pkg.go.dev/runtime",
+			Stdlib,
+		},
+		{
+			// The standard library vendors golang.org/x/net.
+			"stdlib_vendor",
+			newCallLocal(
+				"vendor/golang.org/x/net/idna.ToASCII",
+				Args{},
+				goroot+"/src/vendor/golang.org/x/net/idna/idna.go",
+				48),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/vendor/golang.org/x/net/idna/idna.go#L48"), //nolint:gosec // Built from the local toolchain version.
+			"https://pkg.go.dev/golang.org/x/net/idna#ToASCII",
+			Stdlib,
+		},
+		{
+			// A //go:linkname directive places time.Sleep in runtime.
+			"stdlib_linkname",
+			newCallLocal(
+				"time.Sleep",
+				Args{},
+				goroot+"/src/runtime/time.go",
+				300),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/runtime/time.go#L300"), //nolint:gosec // Built from the local toolchain version.
+			"https://pkg.go.dev/time#Sleep",
+			Stdlib,
+		},
+		{
+			"gomodref",
+			newCallLocal(
+				"github.com/mattn/go-colorable.(*NonColorable).Write",
+				Args{},
+				gopath+"/pkg/mod/github.com/mattn/go-colorable@v0.1.6/noncolorable.go",
+				30),
+			"https://github.com/mattn/go-colorable/blob/v0.1.6/noncolorable.go#L30",
+			"https://pkg.go.dev/github.com/mattn/go-colorable@v0.1.6#NonColorable.Write",
+			GoPkg,
+		},
+		{
+			// The module cache escapes upper case letters.
+			"gomodref_upper",
+			newCallLocal(
+				"github.com/BurntSushi/toml.Unmarshal",
+				Args{},
+				gopath+"/pkg/mod/github.com/!burnt!sushi/toml@v1.3.2/decode.go",
+				10),
+			"https://github.com/BurntSushi/toml/blob/v1.3.2/decode.go#L10",
+			"https://pkg.go.dev/github.com/BurntSushi/toml@v1.3.2#Unmarshal",
+			GoPkg,
+		},
+		{
+			"gomodref_with_dot",
+			newCallLocal(
+				"gopkg.in/fsnotify%2ev1.NewWatcher",
+				Args{},
+				gopath+"/pkg/mod/gopkg.in/fsnotify.v1@v1.4.7/inotify.go",
+				59),
+			localURL(gopath + "/pkg/mod/gopkg.in/fsnotify.v1@v1.4.7/inotify.go"),
+			"https://pkg.go.dev/gopkg.in/fsnotify.v1@v1.4.7#NewWatcher",
+			GoPkg,
+		},
+		{
+			"gomod_commit_ref",
+			newCallLocal(
+				"golang.org/x/sys/unix.Nanosleep",
+				Args{},
+				gopath+"/pkg/mod/golang.org/x/sys@v0.0.0-20200223170610-d5e6a3e2c0ae/unix/zsyscall_linux_amd64.go",
+				1160),
+			"https://github.com/golang/sys/blob/d5e6a3e2c0ae/unix/zsyscall_linux_amd64.go#L1160",
+			"https://pkg.go.dev/golang.org/x/sys@v0.0.0-20200223170610-d5e6a3e2c0ae/unix#Nanosleep",
+			GoPkg,
+		},
+		{
+			"gomod_tag",
+			newCallLocal(
+				"golang.org/x/sys/unix.Nanosleep",
+				Args{},
+				gopath+"/pkg/mod/golang.org/x/sys@v0.51.0/unix/zsyscall_linux.go",
+				1344),
+			"https://github.com/golang/sys/blob/v0.51.0/unix/zsyscall_linux.go#L1344",
+			"https://pkg.go.dev/golang.org/x/sys@v0.51.0/unix#Nanosleep",
+			GoPkg,
+		},
+		{
+			// A pseudo-version after a tag.
+			"gomod_pseudo_patch",
+			newCallLocal(
+				"github.com/davecgh/go-spew/spew.Fdump",
+				Args{},
+				gopath+"/pkg/mod/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc/spew/dump.go",
+				473),
+			"https://github.com/davecgh/go-spew/blob/d8f796af33cc/spew/dump.go#L473",
+			"https://pkg.go.dev/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc/spew#Fdump",
+			GoPkg,
+		},
+		{
+			// A pseudo-version after a pre-release tag.
+			"gomod_pseudo_pre",
+			newCallLocal(
+				"github.com/go-logr/logr.Logger.Info",
+				Args{},
+				gopath+"/pkg/mod/github.com/go-logr/logr@v1.0.0-rc1.0.20210529001739-aca71de1e194/logr.go",
+				207),
+			"https://github.com/go-logr/logr/blob/aca71de1e194/logr.go#L207",
+			"https://pkg.go.dev/github.com/go-logr/logr@v1.0.0-rc1.0.20210529001739-aca71de1e194#Logger.Info",
+			GoPkg,
+		},
+		{
+			// A module without go.mod at a major version above 1.
+			"gomod_incompatible",
+			newCallLocal(
+				"github.com/dgrijalva/jwt-go.Parse",
+				Args{},
+				gopath+"/pkg/mod/github.com/dgrijalva/jwt-go@v3.2.0+incompatible/token.go",
+				89),
+			"https://github.com/dgrijalva/jwt-go/blob/v3.2.0/token.go#L89",
+			"https://pkg.go.dev/github.com/dgrijalva/jwt-go@v3.2.0+incompatible#Parse",
+			GoPkg,
+		},
+		{
+			// The tag of a nested module is prefixed with its directory.
+			"gomod_nested",
+			newCallLocal(
+				"github.com/charmbracelet/x/ansi.Execute",
+				Args{},
+				gopath+"/pkg/mod/github.com/charmbracelet/x/ansi@v0.12.0/ansi.go",
+				10),
+			"https://github.com/charmbracelet/x/blob/ansi/v0.12.0/ansi/ansi.go#L10",
+			"https://pkg.go.dev/github.com/charmbracelet/x/ansi@v0.12.0#Execute",
+			GoPkg,
+		},
+		{
+			"gomod_nested_pseudo",
+			newCallLocal(
+				"golang.org/x/exp/typeparams.NormalTerms",
+				Args{},
+				gopath+"/pkg/mod/golang.org/x/exp/typeparams@v0.0.0-20260811152304-ee035b5b010f/normalize.go",
+				78),
+			"https://github.com/golang/exp/blob/ee035b5b010f/typeparams/normalize.go#L78",
+			"https://pkg.go.dev/golang.org/x/exp/typeparams@v0.0.0-20260811152304-ee035b5b010f#NormalTerms",
+			GoPkg,
+		},
+		{
+			// A module with a major version suffix is in that directory or at the
+			// root of another branch.
+			"gomod_major",
+			newCallLocal(
+				"github.com/go-chi/chi/v5.(*Mux).ServeHTTP",
+				Args{},
+				gopath+"/pkg/mod/github.com/go-chi/chi/v5@v5.1.0/mux.go",
+				90),
+			localURL(gopath + "/pkg/mod/github.com/go-chi/chi/v5@v5.1.0/mux.go"),
+			"https://pkg.go.dev/github.com/go-chi/chi/v5@v5.1.0#Mux.ServeHTTP",
+			GoPkg,
+		},
+		{
+			// A package main in a module is a command; its functions are not
+			// documented.
+			"gomod_main",
+			newCallLocal(
+				"main.main",
+				Args{},
+				modRoot+"/cmd/panic/main.go",
+				10),
+			localURL(modRoot + "/cmd/panic/main.go"),
+			"https://pkg.go.dev/github.com/maruel/panicparse/v2/cmd/panic",
+			GoMod,
+		},
+		{
+			// A module's vendor directory records no version.
+			"gomod_vendor",
+			newCallLocal(
+				"golang.org/x/sys/unix.Nanosleep",
+				Args{},
+				modRoot+"/vendor/golang.org/x/sys/unix/zsyscall_linux.go",
+				10),
+			localURL(modRoot + "/vendor/golang.org/x/sys/unix/zsyscall_linux.go"),
+			"https://pkg.go.dev/golang.org/x/sys/unix#Nanosleep",
+			GoMod,
+		},
+		{
+			"vendor",
+			newCallLocal(
+				"github.com/maruel/panicparse/vendor/golang.org/x/sys/unix.Nanosleep",
+				Args{},
+				gopath+"/src/github.com/maruel/panicparse/vendor/golang.org/x/sys/unix/zsyscall_linux_amd64.go",
+				1100),
+			"https://github.com/golang/sys/blob/HEAD/unix/zsyscall_linux_amd64.go#L1100",
+			"https://pkg.go.dev/golang.org/x/sys/unix#Nanosleep",
+			GOPATH,
+		},
+		{
+			// A module path starts with a domain name.
+			"gomod_no_domain",
+			func() Call {
+				c := newCall("probe/lib.F", Args{}, "/src/probe/lib/lib.go", 3)
+				c.updateLocations(goroot, goroot, map[string]string{"/src/probe": "probe"}, gopaths)
+				return c
+			}(),
+			"file:///src/probe/lib/lib.go",
+			"",
+			GoMod,
+		},
+		{
+			"cgo_stdlib",
+			func() Call {
+				c := newCCall("runtime.asmcgocall", goroot+"/src/runtime/asm_amd64.s", 970, 0x47e043)
+				c.updateLocations(goroot, goroot, gomods, gopaths)
+				return c
+			}(),
+			template.URL("https://github.com/golang/go/blob/" + ver + "/src/runtime/asm_amd64.s#L970"), //nolint:gosec // Built from the local toolchain version.
+			"",
+			Stdlib,
+		},
+		{
+			// The main of a test binary has no source and no documentation.
+			"testmain",
+			newCall("main.main", Args{}, "_testmain.go", 48),
+			"",
+			"",
+			Stdlib,
+		},
+		{
+			// Without path guessing, the location of the standard library is
+			// unknown.
+			"unknown_stdlib",
+			newCall("net/http.(*Server).Serve", Args{}, "/goroot/src/net/http/server.go", 2933),
+			"file:///goroot/src/net/http/server.go",
+			"https://pkg.go.dev/net/http#Server.Serve",
+			LocationUnknown,
+		},
+		{
+			"unknown_stdlib_vendor",
+			newCall("vendor/golang.org/x/net/idna.ToASCII", Args{}, "/goroot/src/vendor/golang.org/x/net/idna/idna.go", 48),
+			"file:///goroot/src/vendor/golang.org/x/net/idna/idna.go",
+			"https://pkg.go.dev/golang.org/x/net/idna#ToASCII",
+			LocationUnknown,
+		},
+		{
+			"unknown_stdlib_linkname",
+			newCall("time.Sleep", Args{}, "/goroot/src/runtime/time.go", 363),
+			"file:///goroot/src/runtime/time.go",
+			"https://pkg.go.dev/time#Sleep",
+			LocationUnknown,
+		},
+		{
+			"unknown_stdlib_windows",
+			newCall("runtime.main", Args{}, "C:/Program Files/Go/src/runtime/proc.go", 283),
+			"file:///C:/Program%20Files/Go/src/runtime/proc.go",
+			"https://pkg.go.dev/runtime",
+			LocationUnknown,
+		},
+		{
+			// A module without domain name, whose sources are not on this host.
+			"unknown_no_domain",
+			newCall("probe/lib.F", Args{}, "/work/probe/lib/lib.go", 3),
+			"file:///work/probe/lib/lib.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			"unknown_autogenerated",
+			newCall("runtime.cgocallbackg", Args{}, "<autogenerated>", 1),
+			"",
+			"https://pkg.go.dev/runtime",
+			LocationUnknown,
+		},
+		{
+			"trimpath_stdlib",
+			newCall("net/http.HandlerFunc.ServeHTTP", Args{}, "net/http/server.go", 2322),
+			"",
+			"https://pkg.go.dev/net/http#HandlerFunc.ServeHTTP",
+			LocationUnknown,
+		},
+		{
+			"trimpath_stdlib_linkname",
+			newCall("time.Sleep", Args{}, "runtime/time.go", 363),
+			"",
+			"https://pkg.go.dev/time#Sleep",
+			LocationUnknown,
+		},
+		{
+			"trimpath_no_domain",
+			newCall("probe/lib.F", Args{}, "probe/lib/lib.go", 3),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"trimpath_module",
+			newCall("github.com/go-chi/chi/v5.(*Mux).ServeHTTP", Args{}, "github.com/go-chi/chi/v5@v5.1.0/mux.go", 90),
+			"",
+			"https://pkg.go.dev/github.com/go-chi/chi/v5#Mux.ServeHTTP",
+			LocationUnknown,
+		},
+		{
+			"unknown_main",
+			newCall("main.main", Args{}, "/src/x/main.go", 10),
+			"file:///src/x/main.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			"unknown_test",
+			newCall("example.com/x.TestF", Args{}, "/src/x/x_test.go", 10),
+			"file:///src/x/x_test.go",
+			"https://pkg.go.dev/example.com/x",
+			LocationUnknown,
+		},
+		{
+			"unknown_external_test",
+			newCall("example.com/x_test.TestF", Args{}, "/src/x/x_test.go", 10),
+			"file:///src/x/x_test.go",
+			"https://pkg.go.dev/example.com/x",
+			LocationUnknown,
+		},
+		{
+			"command_line_arguments",
+			newCall("command-line-arguments.TestF", Args{}, "/src/x/x_test.go", 10),
+			"file:///src/x/x_test.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			"type_eq",
+			newCall("type:.eq.example.com/x.T", Args{}, "<autogenerated>", 1),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"cgoexp",
+			newCall("_cgoexp_59b7d193c247_goCb", Args{}, "_cgo_gotypes.go", 70),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			// -trimpath prints a path relative to its module.
+			"trimpath",
+			newCall("main.crash", Args{}, "main.go", 4),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"escaped",
+			newCall("example.com/x.F", Args{}, "/src/a b/x.go", 4),
+			"file:///src/a%20b/x.go",
+			"https://pkg.go.dev/example.com/x#F",
+			LocationUnknown,
+		},
+		{
+			"windows",
+			Call{RemoteSrcPath: "c:/random.go"},
+			"file:///c:/random.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			"windows_local",
+			Call{LocalSrcPath: "c:/random.go"},
+			"file:///c:/random.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			// The functions that cgo generates in a package of the standard library.
+			"cgo_gotypes_stdlib",
+			newCall("os/user._Cfunc_sysconf", Args{}, "_cgo_gotypes.go", 183),
+			"",
+			"https://pkg.go.dev/os/user",
+			LocationUnknown,
+		},
+		{
+			"cgo_gotypes_net",
+			newCall("net._C2func_getaddrinfo", Args{}, "_cgo_gotypes.go", 109),
+			"",
+			"https://pkg.go.dev/net",
+			LocationUnknown,
+		},
+		{
+			// GOEXPERIMENT=boringcrypto.
+			"cgo_gotypes_boring",
+			newCall("crypto/internal/boring._Cfunc__goboringcrypto_RSA_generate_key_fips", Args{}, "_cgo_gotypes.go", 1277),
+			"",
+			"https://pkg.go.dev/crypto/internal/boring",
+			LocationUnknown,
+		},
+		{
+			// The functions that cgo generates in a package without domain name.
+			"cgo_gotypes_no_domain",
+			newCall("probe/lib._Cfunc_crash", Args{}, "_cgo_gotypes.go", 46),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"src_no_dir",
+			newCall("app.F", Args{}, "/src/lib.go", 3),
+			"file:///src/lib.go",
+			"",
+			LocationUnknown,
+		},
+		{
+			"autogenerated_no_domain",
+			newCall("app/lib.T.M-fm", Args{}, "<autogenerated>", 1),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"autogenerated_stdlib",
+			newCall("bytes.(*Buffer).Len-fm", Args{}, "<autogenerated>", 1),
+			"",
+			"https://pkg.go.dev/bytes",
+			LocationUnknown,
+		},
+		{
+			// A value method called through a nil pointer panics in its wrapper,
+			// the only frame of the method.
+			"autogenerated_nil_stdlib",
+			newCall("time.(*Time).String", Args{}, "<autogenerated>", 1),
+			"",
+			"https://pkg.go.dev/time#Time.String",
+			LocationUnknown,
+		},
+		{
+			"autogenerated_nil_no_domain",
+			newCall("probe/lib.(*T).M", Args{}, "<autogenerated>", 1),
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			// A package named like one of the standard library has a link that
+			// does not resolve.
+			"no_domain_std_name",
+			newCall("log/x.F", Args{}, "/work/log/x/x.go", 3),
+			"file:///work/log/x/x.go",
+			"https://pkg.go.dev/log/x#F",
+			LocationUnknown,
+		},
+		{
+			// The toolchain is built with -trimpath.
+			"toolchain",
+			newCall("cmd/compile/internal/gc.Main", Args{}, "cmd/compile/internal/gc/main.go", 218),
+			"",
+			"https://pkg.go.dev/cmd/compile/internal/gc#Main",
+			LocationUnknown,
+		},
+		{
+			"empty_path",
+			newCall("runtime/debug.Stack", Args{}, "", 0),
+			"",
+			"https://pkg.go.dev/runtime/debug#Stack",
+			LocationUnknown,
+		},
+		{
+			"unavailable",
+			Call{RemoteSrcPath: "<unavailable>"},
+			"",
+			"",
+			LocationUnknown,
+		},
+		{
+			"empty",
+			Call{},
+			"",
+			"",
+			LocationUnknown,
+		},
+	}
+	t.Run("pkgURL", func(t *testing.T) {
+		t.Parallel()
+		t.Run("std", func(t *testing.T) {
+			t.Parallel()
+			out, err := exec.CommandContext(t.Context(), "go", "list", "std", "cmd").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for p := range strings.FieldsSeq(string(out)) {
+				first, _, _ := strings.Cut(p, "/")
+				if _, ok := stdFirst[first]; !ok {
+					t.Errorf("add %q of %q to stdFirst", first, p)
+				}
+			}
+		})
+		for i, line := range links {
+			t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
+				t.Parallel()
+				if link := line.c.pkgURL(); link != line.pkgURL {
+					t.Errorf("%q != %q", link, line.pkgURL)
+				}
+			})
+		}
+	})
+	t.Run("srcURL", func(t *testing.T) {
+		t.Parallel()
+		for i, line := range links {
+			t.Run(fmt.Sprintf("%d-%s", i, line.name), func(t *testing.T) {
+				t.Parallel()
+				if link := line.c.srcURL(); link != line.url {
+					t.Errorf("%q != %q", link, line.url)
+				}
+				if line.c.Location != line.loc {
+					t.Errorf("%s != %s", line.loc, line.c.Location)
+				}
 			})
 		}
 	})

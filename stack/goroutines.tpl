@@ -58,7 +58,9 @@
     <br>Func: {{.Func.Complete}}
     <br>Location: {{.Location}}
     </span>{{template "RenderSrc" .}} <span class="{{funcClass .}}">
-    <a href="{{pkgURL .}}">{{.Func.DirName}}.{{.Func.Name}}</a></span>()
+    {{with pkgURL .}}<a href="{{.}}">{{$.Func.DirName}}.{{$.Func.Name}}</a>
+    {{- else}}{{.Func.DirName}}.{{.Func.Name}}
+    {{- end}}</span>()
   </span>
 {{- end -}}
 
