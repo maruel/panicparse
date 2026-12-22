@@ -275,6 +275,130 @@ func TestFunc(t *testing.T) {
 					Name:       "hash.example.com/probe/alg.Pair",
 				},
 			},
+			// Methods of unnamed structs, from the race detector then from a
+			// traceback, which cuts from the first '[' to the last ']'.
+			{
+				"go:(*struct { example.com/probe/lib.T }).M",
+				Func{
+					Complete:   "go:(*struct { example.com/probe/lib.T }).M",
+					ImportPath: "go:",
+					DirName:    "go:",
+					Name:       "(*struct { example.com/probe/lib.T }).M",
+					IsExported: true,
+				},
+			},
+			{
+				"go:(*struct { example.com/probe/a%2eb.T }).example.com/probe/a%2eb.m",
+				Func{
+					Complete:   "go:(*struct { example.com/probe/a.b.T }).example.com/probe/a.b.m",
+					ImportPath: "go:",
+					DirName:    "go:",
+					Name:       "(*struct { example.com/probe/a.b.T }).example.com/probe/a.b.m",
+				},
+			},
+			{
+				`go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M`,
+				Func{
+					Complete:   `go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M`,
+					ImportPath: "go:",
+					DirName:    "go:",
+					Name:       `(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M`,
+					IsExported: true,
+				},
+			},
+			{
+				`go:(*struct { example.com/probe/a%2eb.T "x:\"[\"" }).example.com/probe/a%2eb.m`,
+				Func{
+					Complete:   `go:(*struct { example.com/probe/a.b.T "x:\"[\"" }).example.com/probe/a.b.m`,
+					ImportPath: "go:",
+					DirName:    "go:",
+					Name:       `(*struct { example.com/probe/a.b.T "x:\"[\"" }).example.com/probe/a.b.m`,
+				},
+			},
+			{
+				"go:(*struct { G = example.com/probe/lib.G[...] }).M",
+				Func{
+					Complete:   "go:(*struct { G = example.com/probe/lib.G[...] }).M",
+					ImportPath: "go:",
+					DirName:    "go:",
+					Name:       "(*struct { G = example.com/probe/lib.G[...] }).M",
+					IsExported: true,
+				},
+			},
+			// Escapes of import paths: '+' is not escaped; ' ', '%', '"' and
+			// non-ASCII bytes are.
+			{
+				"example.com/probe/c++.F",
+				Func{
+					Complete:   "example.com/probe/c++.F",
+					ImportPath: "example.com/probe/c++",
+					DirName:    "c++",
+					Name:       "F",
+					IsExported: true,
+				},
+			},
+			{
+				"ex/a%20b.Gen[go.shape.struct { ex/a%20b.n int }]",
+				Func{
+					Complete:   "ex/a b.Gen[go.shape.struct { ex/a b.n int }]",
+					ImportPath: "ex/a b",
+					DirName:    "a b",
+					Name:       "Gen[go.shape.struct { ex/a b.n int }]",
+					IsExported: true,
+				},
+			},
+			{
+				"ex/a%25b.(*T).M",
+				Func{
+					Complete:   "ex/a%b.(*T).M",
+					ImportPath: "ex/a%b",
+					DirName:    "a%b",
+					Name:       "(*T).M",
+					IsExported: true,
+				},
+			},
+			{
+				"ex/a%22b.F",
+				Func{
+					Complete:   `ex/a"b.F`,
+					ImportPath: `ex/a"b`,
+					DirName:    `a"b`,
+					Name:       "F",
+					IsExported: true,
+				},
+			},
+			{
+				"ex/%c3%b9tf.F",
+				Func{
+					Complete:   "ex/ùtf.F",
+					ImportPath: "ex/ùtf",
+					DirName:    "ùtf",
+					Name:       "F",
+					IsExported: true,
+				},
+			},
+			// A '%' in a struct tag is not an escape.
+			{
+				`example.com/probe/lib.Gen[go.shape.struct { X int "x:\"%2e\" y:\"%zz\" z:\"100%\"" }]`,
+				Func{
+					Complete:   `example.com/probe/lib.Gen[go.shape.struct { X int "x:\"%2e\" y:\"%zz\" z:\"100%\"" }]`,
+					ImportPath: "example.com/probe/lib",
+					DirName:    "lib",
+					Name:       `Gen[go.shape.struct { X int "x:\"%2e\" y:\"%zz\" z:\"100%\"" }]`,
+					IsExported: true,
+				},
+			},
+			// Only lower case hexadecimal digits are an escape.
+			{
+				"ex/a%2Eb%2.F",
+				Func{
+					Complete:   "ex/a%2Eb%2.F",
+					ImportPath: "ex/a%2Eb%2",
+					DirName:    "a%2Eb%2",
+					Name:       "F",
+					IsExported: true,
+				},
+			},
 			// A struct tag holding brackets, a dash and escaped quotes.
 			{
 				`example.com/probe/alg.gen[go.shape.struct { X int "re:\"a].B\" x:\"[-\\\"]\"" }]`,

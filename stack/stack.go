@@ -27,10 +27,18 @@ import (
 	"strings"
 )
 
-// typePkg is the package of the equality and hash functions that the compiler
-// generates for a type, e.g. "type:.eq.M8ES" or "type:.hash.example.com/pkg.T";
-// they are not exported.
-const typePkg = "type:"
+// The toolchain names the functions that it generates in the pseudo-packages
+// "go" and "type" with a ':' after the package (PkgLinksym in
+// cmd/compile/internal/base).
+const (
+	// goPkg is the package of the methods of an unnamed struct type, e.g.
+	// "go:(*struct { example.com/pkg.T }).M".
+	goPkg = "go:"
+	// typePkg is the package of the equality and hash functions that the
+	// compiler generates for a type, e.g. "type:.eq.M8ES" or
+	// "type:.hash.example.com/pkg.T"; they are not exported.
+	typePkg = "type:"
+)
 
 // Func is a function call in a goroutine stack trace.
 type Func struct {
@@ -71,40 +79,44 @@ func (f *Func) Init(raw string) error {
 	//  - _cgoexp_0123456789ab_foo  (cgo export wrappers)
 	//  - pkg.F[go.shape.struct { example.com/pkg.x int }]  (race detector)
 	//  - type:.eq.example.com/pkg.T  (generated equality or hash function)
+	//  - go:(*struct { example.com/pkg.T }).M  (method of an unnamed struct)
 	//
 	// The function is optimized to reduce its memory usage.
-	//
-	// Type arguments can hold import paths. An import path cannot hold '['
-	// (validatedImportPath in cmd/compile/internal/types2), so the package
-	// ends before the first one.
-	pkg, _, _ := strings.Cut(raw, "[")
-	var endPkg int
-	if strings.HasPrefix(raw, typePkg+".") {
+	var endPkg, startName int
+	switch {
+	case strings.HasPrefix(raw, goPkg):
+		// The receiver type that follows can hold '/', '.' and '['.
+		endPkg = len(goPkg)
+		startName = endPkg
+	case strings.HasPrefix(raw, typePkg+"."):
 		// The type signature that follows can hold '/', '.' and '['.
 		endPkg = len(typePkg)
-	} else if lastSlash := strings.LastIndexByte(pkg, '/'); lastSlash != -1 {
-		// Cut the path elements.
-		r := strings.IndexByte(pkg[lastSlash+1:], '.')
-		if r == -1 {
-			return errors.New("bad function reference: expected to have at least one dot")
+		startName = endPkg + 1
+	default:
+		// Type arguments can hold import paths. An import path cannot hold '['
+		// (validatedImportPath in cmd/compile/internal/types2), so the package
+		// ends before the first one.
+		pkg, _, _ := strings.Cut(raw, "[")
+		if lastSlash := strings.LastIndexByte(pkg, '/'); lastSlash != -1 {
+			// Cut the path elements.
+			r := strings.IndexByte(pkg[lastSlash+1:], '.')
+			if r == -1 {
+				return errors.New("bad function reference: expected to have at least one dot")
+			}
+			endPkg = lastSlash + r + 1
+			startName = endPkg + 1
+		} else if endPkg = strings.IndexByte(pkg, '.'); endPkg != -1 {
+			startName = endPkg + 1
+		} else {
+			// It's fine if there's no dot, it happens with the _cgoexp wrappers that
+			// cgo generates for exported functions.
+			endPkg = 0
 		}
-		endPkg = lastSlash + r + 1
-	} else {
-		// It's fine if there's no dot, it happens with the _cgoexp wrappers that
-		// cgo generates for exported functions.
-		endPkg = strings.IndexByte(pkg, '.')
 	}
-	// Import paths are escaped, also in type arguments.
-	var err error
-	if f.Complete, err = url.QueryUnescape(raw); err != nil {
-		return fmt.Errorf("bad function reference: %w", err)
-	}
-	if endPkg != -1 {
-		// Each escape "%xx" in the package is one byte once unescaped.
-		endPkg -= 2 * strings.Count(raw[:endPkg], "%")
-		f.ImportPath = f.Complete[:endPkg]
-	}
-	f.Name = f.Complete[endPkg+1:]
+	// The package holds no struct tag and its escapes do not span its end.
+	f.Complete = unescapeName(raw)
+	f.ImportPath = f.Complete[:len(unescapeName(raw[:endPkg]))]
+	f.Name = f.Complete[len(f.ImportPath)+startName-endPkg:]
 	f.DirName = f.ImportPath
 	if i := strings.LastIndexByte(f.DirName, '/'); i != -1 {
 		f.DirName = f.DirName[i+1:]
@@ -1335,7 +1347,8 @@ func quoteLabel(s string) string {
 
 // cutTypeArgs returns s without its bracketed type arguments, which can
 // hold '.', '-', import paths and quoted struct tags: "(*T[go.shape.int]).M"
-// is "(*T).M".
+// is "(*T).M". A struct tag outside type arguments, in the receiver of a
+// method of an unnamed struct, is kept.
 func cutTypeArgs(s string) string {
 	if strings.IndexByte(s, '[') == -1 {
 		return s
@@ -1344,14 +1357,13 @@ func cutTypeArgs(s string) string {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '"' && depth != 0:
-			// Skip a struct tag, which strconv.Quote escapes; it can hold
-			// brackets.
-			for i++; i < len(s) && s[i] != '"'; i++ {
-				if s[i] == '\\' {
-					i++
-				}
+		case c == '"':
+			// A struct tag can hold brackets.
+			e := tagEnd(s, i)
+			if depth == 0 {
+				b.WriteString(s[i:e])
 			}
+			i = e - 1
 		case c == '[':
 			depth++
 		case c == ']':
@@ -1361,6 +1373,57 @@ func cutTypeArgs(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// tagEnd returns the index after the struct tag that starts at s[i], or len(s)
+// when it does not end. The compiler quotes a struct tag with strconv.Quote
+// (fldconv in cmd/compile/internal/types).
+func tagEnd(s string, i int) int {
+	for i++; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+// unescapeName decodes the escapes of the import paths in the function name
+// s. PathToPrefix in cmd/internal/objabi writes a byte of an import path as
+// '%' and two lower case hexadecimal digits when it is a control character, a
+// space, '"', '%', 0x7F or more, or a '.' in the last path element; it writes
+// other bytes as is. The compiler writes the import paths of the type
+// arguments and of the receiver of a method of an unnamed struct the same
+// way. A '"' starts a struct tag, which is not escaped; a '%' in a struct tag
+// is kept.
+func unescapeName(s string) string {
+	if strings.IndexByte(s, '%') == -1 {
+		return s
+	}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			e := tagEnd(s, i)
+			b = append(b, s[i:e]...)
+			i = e - 1
+		case c == '%' && i+2 < len(s) && isLowerHex(s[i+1]) && isLowerHex(s[i+2]):
+			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
+			b = append(b, byte(v))
+			i += 2
+		default:
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+// isLowerHex reports whether c is a hexadecimal digit that PathToPrefix in
+// cmd/internal/objabi writes.
+func isLowerHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f'
 }
 
 // nameArguments is a post-processing step where Args are 'named' with numbers.
