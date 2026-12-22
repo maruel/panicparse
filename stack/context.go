@@ -167,7 +167,13 @@ type Snapshot struct {
 // the next snapshot, e.g. a second race report, or write suffix then the rest
 // of in to keep the text that follows.
 //
-// It returns [io.EOF] when it read all of in. On a parse error, it returns the
+// A dump of only the calling goroutine, as [runtime/debug.Stack] or a net/http
+// server that recovers a panic prints, ends with its last frame, without
+// waiting for the next line. The ancestors that GODEBUG=tracebackancestors=N
+// adds are part of it only when in returns them without a short read just
+// before; they are otherwise left in the input.
+//
+// It returns [io.EOF] when it reached the end of in. On a parse error, it returns the
 // snapshot parsed so far and suffix starts with the line that failed.
 func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte, error) {
 	if opts == nil || !opts.isValid() {
@@ -202,6 +208,9 @@ func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte
 			} else if s.state == done {
 				// The footer of a race report.
 				suffix = r.buffered()
+			}
+			if r.drained() && s.isSingleComplete() {
+				s.state = done
 			}
 		}
 	}
@@ -920,6 +929,12 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		trimmed = trimmed[len(s.prefix):]
 	}
 
+	if len(trimmed) == 0 && s.isSingleComplete() {
+		// A goroutine that follows is another dump.
+		s.state = done
+		return false, nil
+	}
+
 	switch s.state {
 	case looking, betweenRoutine, gotRegisters:
 		// When looking, we could look for '^panic:' but this is more risky, there
@@ -1195,6 +1210,37 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 	default:
 		return false, errors.New("internal error")
 	}
+}
+
+// isSingleComplete returns true when the snapshot is a dump of only the calling
+// goroutine, by runtime.Stack(buf, false), and only an ancestor can follow.
+//
+// The first frame is the caller of runtime.Stack, which tells whether it asked
+// for all the goroutines.
+func (s *scanningState) isSingleComplete() bool {
+	if (s.state != gotFileCreated && s.state != gotFileFunc) || len(s.Goroutines) != 1 {
+		return false
+	}
+	g := s.Goroutines[0]
+	if len(g.Stack.Calls) == 0 {
+		return false
+	}
+	switch g.Stack.Calls[0].Func.Complete {
+	case "runtime/debug.Stack",
+		"net/http.(*conn).serve.func1",
+		// HTTP/2 as of Go 1.27, in older versions, and in x/net.
+		"net/http/internal/http2.(*serverConn).runHandler.func1",
+		"net/http.(*http2serverConn).runHandler.func1",
+		"golang.org/x/net/http2.(*serverConn).runHandler.func1":
+	default:
+		return false
+	}
+	if s.state == gotFileCreated {
+		return true
+	}
+	// The main goroutine has no creator.
+	st, _ := g.section()
+	return len(st.Calls) != 0 && st.Calls[len(st.Calls)-1].Func.Complete == "main.main"
 }
 
 // scanFuncLine scans the first line of a frame: a complete frame of code

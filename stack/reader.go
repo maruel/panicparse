@@ -21,6 +21,9 @@ type reader struct {
 	rd   io.Reader
 	r, w int
 	err  error
+	// short is true when the last read left room in buf: the source had no more
+	// data ready.
+	short bool
 }
 
 // fill reads a new chunk into the buffer.
@@ -36,11 +39,13 @@ func (r *reader) fill() {
 	}
 	// Read new data: try a limited number of times.
 	for i := 100; i > 0; i-- {
+		room := len(r.buf) - r.w
 		n, err := r.rd.Read(r.buf[r.w:])
 		if n < 0 {
 			panic("reader returned negative count from Read")
 		}
 		r.w += n
+		r.short = n < room
 		if err != nil {
 			r.err = err
 			return
@@ -54,6 +59,13 @@ func (r *reader) fill() {
 
 func (r *reader) buffered() []byte {
 	return r.buf[r.r:r.w]
+}
+
+// drained returns true when all the data read was consumed and the next read
+// may block. It returns false once the source reported an error, e.g. io.EOF,
+// since readLine then returns it without reading.
+func (r *reader) drained() bool {
+	return r.r == r.w && r.short && r.err == nil
 }
 
 func (r *reader) readSlice() ([]byte, error) {

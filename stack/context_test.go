@@ -13,7 +13,10 @@ import (
 	"fmt"
 	"go/build"
 	"io"
+	"log"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -43,6 +46,125 @@ func TestScanSnapshot(t *testing.T) {
 			if _, _, err := ScanSnapshot(&bytes.Buffer{}, io.Discard, opts); err == nil {
 				t.Fatal("expected error")
 			}
+		}
+	})
+	t.Run("Single", func(t *testing.T) {
+		t.Parallel()
+		// Captured from go1.27.5.
+		created := "goroutine 21 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/goroot/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"main.f(0x1)\n" +
+			"\t/gopath/src/probe/main.go:15 +0x7b\n" +
+			"created by main.mid in goroutine 7\n" +
+			"\t/gopath/src/probe/main.go:18 +0x4f\n"
+		mainOnly := "goroutine 1 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/goroot/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"main.main()\n" +
+			"\t/gopath/src/probe/main.go:25 +0x6c\n"
+		// Captured from go1.27.5 with GODEBUG=tracebackancestors=5.
+		ancestors := created +
+			"[originating from goroutine 7]:\n" +
+			"main.mid(...)\n" +
+			"\t/gopath/src/probe/main.go:18 +0x4f\n" +
+			"created by main.main\n" +
+			"\t/gopath/src/probe/main.go:22 +0x49\n" +
+			"[originating from goroutine 1]:\n" +
+			"main.main(...)\n" +
+			"\t/gopath/src/probe/main.go:23 +0x49\n"
+		// check scans one snapshot that ends without an error.
+		check := func(t *testing.T, r io.Reader, ancestors int, suffix string) {
+			s, got, err := ScanSnapshot(r, io.Discard, defaultOpts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s == nil || len(s.Goroutines) != 1 {
+				t.Fatalf("want one goroutine, got %v", s)
+			}
+			g := s.Goroutines[0]
+			if len(g.Stack.Calls) != 2 || len(g.Ancestors) != ancestors {
+				t.Fatalf("got %d calls and %d ancestors, want 2 and %d", len(g.Stack.Calls), len(g.Ancestors), ancestors)
+			}
+			compareString(t, suffix, string(got))
+		}
+		data := []struct {
+			name      string
+			in        string
+			ancestors int
+		}{
+			{"Created", created, 0},
+			{"Main", mainOnly, 0},
+			{"Ancestors", ancestors, 2},
+		}
+		for _, line := range data {
+			t.Run(line.name, func(t *testing.T) {
+				t.Parallel()
+				t.Run("Open", func(t *testing.T) {
+					t.Parallel()
+					check(t, io.MultiReader(strings.NewReader(line.in), blockedReader{}), line.ancestors, "")
+				})
+				t.Run("Blank", func(t *testing.T) {
+					t.Parallel()
+					next := "\n" + created
+					check(t, strings.NewReader(line.in+next), line.ancestors, next)
+				})
+				t.Run("Split", func(t *testing.T) {
+					t.Parallel()
+					for i := 1; i < len(line.in); i++ {
+						want := line.ancestors
+						// A short read that ends a section hides the next ancestor.
+						if n := strings.Count(line.in[i:], "[originating"); n != 0 && strings.HasPrefix(line.in[i:], "[originating") {
+							want -= n
+						}
+						r := io.MultiReader(strings.NewReader(line.in[:i]), strings.NewReader(line.in[i:]), blockedReader{})
+						check(t, r, want, "")
+					}
+				})
+			})
+		}
+		t.Run("Recursive", func(t *testing.T) {
+			t.Parallel()
+			in := mainOnly + "main.g()\n\t/gopath/src/probe/main.go:30 +0x1a\nmain.main()\n\t/gopath/src/probe/main.go:26 +0x6c\n"
+			s, _, err := ScanSnapshot(io.MultiReader(strings.NewReader(in), blockedReader{}), io.Discard, defaultOpts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(s.Goroutines[0].Stack.Calls); got != 4 {
+				t.Fatalf("got %d calls, want 4", got)
+			}
+		})
+		// The first frame of these dumps is a closure named by the compiler.
+		for _, http2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("HTTP2=%t", http2), func(t *testing.T) {
+				t.Parallel()
+				logs := make(chanWriter, 1)
+				s := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+				s.Config.ErrorLog = log.New(logs, "", 0)
+				s.EnableHTTP2 = http2
+				s.StartTLS()
+				t.Cleanup(s.Close)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL, http.NoBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp, err := s.Client().Do(req); err == nil {
+					_ = resp.Body.Close()
+					t.Fatal("expected the connection to be aborted")
+				}
+				r := io.MultiReader(bytes.NewReader(<-logs), blockedReader{})
+				prefix := bytes.Buffer{}
+				snap, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if snap == nil || len(snap.Goroutines) != 1 || len(snap.Goroutines[0].CreatedBy.Calls) != 1 || len(suffix) != 0 {
+					t.Fatalf("unexpected snapshot %v, suffix %q", snap, suffix)
+				}
+				if got := strings.HasPrefix(prefix.String(), "http2: "); got != http2 {
+					t.Fatalf("unexpected protocol: %q", prefix.String())
+				}
+			})
 		}
 	})
 	t.Run("Synthetic", func(t *testing.T) {
@@ -8894,4 +9016,19 @@ func getAncestorsSnapshot(t *testing.T) *Snapshot {
 		t.Fatalf("unexpected suffix %q", suffix)
 	}
 	return s
+}
+
+// blockedReader fails where a read from an open pipe without data blocks.
+type blockedReader struct{}
+
+func (blockedReader) Read([]byte) (int, error) {
+	return 0, errors.New("read would block")
+}
+
+// chanWriter sends a copy of each write.
+type chanWriter chan []byte
+
+func (c chanWriter) Write(p []byte) (int, error) {
+	c <- bytes.Clone(p)
+	return len(p), nil
 }
