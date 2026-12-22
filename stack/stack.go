@@ -467,7 +467,9 @@ const (
 	// that the local copy is pristine.
 	GOPATH
 	// GoPkg is in $GOPATH/pkg/mod. This is a dependency fetched via go module.
-	// It is considered to be an unmodified external dependency.
+	// It is considered to be an unmodified external dependency. A -trimpath
+	// build prints a vendored or replaced module as it prints a module in
+	// $GOPATH/pkg/mod.
 	GoPkg
 	// Stdlib is when it is a Go standard library function. This includes the
 	// main package that 'go test' generates, which has no source file to open
@@ -516,7 +518,8 @@ type Call struct {
 	// LocalSrcPath is the full path name of the source file as seen in the host,
 	// if found.
 	LocalSrcPath string
-	// RelSrcPath is the relative path to GOROOT, GOPATH or LocalGoMods.
+	// RelSrcPath is the path relative to GOROOT/src, GOPATH/src,
+	// GOPATH/pkg/mod, where upper case letters are escaped, or a local module.
 	RelSrcPath string
 	// ImportPath is the fully qualified import path as found on disk (when
 	// [Opts.GuessPaths] was set). Defaults to [Func.ImportPath] otherwise.
@@ -557,8 +560,11 @@ func (c *Call) init(srcPath string, line int) {
 // directory, which it strips from source paths with and without -trimpath
 // (Action.trimpath in cmd/go/internal/work). It ignores a user file whose name
 // starts with "_" (matchFile in go/build), so no user package holds this file.
+// A -gcflags=-trimpath=... flag replaces that rewrite, so the path keeps the
+// object directory, "$WORK/b001/_testmain.go", where $WORK is a "go-build"
+// temporary directory (Builder.Init and Builder.NewObjdir).
 func (c *Call) isTestMain() bool {
-	return c.Func.IsPkgMain && c.RemoteSrcPath == "_testmain.go"
+	return c.Func.IsPkgMain && reTestMain.MatchString(c.RemoteSrcPath)
 }
 
 // funcClass returns the CSS classes of the function of c.
@@ -648,80 +654,83 @@ func (c *Call) srcURL() template.URL {
 	return fileURL(c.RemoteSrcPath)
 }
 
-// updateLocations initializes LocalSrcPath, RelSrcPath, Location and ImportPath.
-//
-// goroot, localgoroot, localgomod, gomodImportPath and gopaths are expected to
-// be in "/" format even on Windows. They must not have a trailing "/".
+// updateLocations initializes LocalSrcPath, RelSrcPath, Location and ImportPath
+// from the roots that [Snapshot.findRoots] found.
 //
 // Returns true if a match was found.
-func (c *Call) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
+func (c *Call) updateLocations(sn *Snapshot) bool {
 	// TODO(maruel): Reduce memory allocations.
-	if c.RemoteSrcPath == "" {
+	p := c.RemoteSrcPath
+	if p == "" {
 		return false
 	}
 	// Check GOROOT first.
-	if goroot != "" {
-		if prefix := goroot + "/src/"; strings.HasPrefix(c.RemoteSrcPath, prefix) {
+	if sn.RemoteGOROOT != "" {
+		if rel, ok := strings.CutPrefix(p, sn.RemoteGOROOT+"/src/"); ok {
 			// Replace remote GOROOT with local GOROOT.
-			c.RelSrcPath = c.RemoteSrcPath[len(prefix):]
-			c.LocalSrcPath = pathJoin(localgoroot, "src", c.RelSrcPath)
-			if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
-				c.ImportPath = c.RelSrcPath[:i]
-			}
-			if c.Location == LocationUnknown {
-				c.Location = Stdlib
-			}
+			c.locate(rel, pathJoin(sn.LocalGOROOT, "src", rel), Stdlib)
 			return true
 		}
 	}
+	// A -trimpath build prints the module path and version of a module instead
+	// of its directory, as for the module cache, or for a module that is
+	// vendored or replaced, which the path does not tell (Action.trimpath in
+	// cmd/go/internal/work). LocalSrcPath is set only for a file found in the
+	// local module cache.
+	if rel := modCachePath(p); rel != "" {
+		c.locate(rel, sn.trimmed[p], GoPkg)
+		return true
+	}
+	// It prints the import path of a package of the standard library instead
+	// of its directory; such a path is Stdlib only when the local GOROOT holds
+	// the file.
+	if local, ok := sn.trimmed[p]; ok {
+		c.locate(p, local, Stdlib)
+		return true
+	}
 	// Check GOPATH.
 	// TODO(maruel): Sort for deterministic behavior?
-	for prefix, dest := range gopaths {
-		if p := prefix + "/src/"; strings.HasPrefix(c.RemoteSrcPath, p) {
-			c.RelSrcPath = c.RemoteSrcPath[len(p):]
-			c.LocalSrcPath = pathJoin(dest, "src", c.RelSrcPath)
-			if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
-				c.ImportPath = c.RelSrcPath[:i]
-			}
-			if c.Location == LocationUnknown {
-				c.Location = GOPATH
-			}
+	for prefix, dest := range sn.RemoteGOPATHs {
+		if rel, ok := strings.CutPrefix(p, prefix+"/src/"); ok {
+			c.locate(rel, pathJoin(dest, "src", rel), GOPATH)
 			return true
 		}
 		// For modules, the path has to be altered, as it contains the version.
-		if p := prefix + "/pkg/mod/"; strings.HasPrefix(c.RemoteSrcPath, p) {
-			c.RelSrcPath = c.RemoteSrcPath[len(p):]
-			c.LocalSrcPath = pathJoin(dest, "pkg/mod", c.RelSrcPath)
-			if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
-				c.ImportPath = c.RelSrcPath[:i]
-			}
-			if c.Location == LocationUnknown {
-				c.Location = GoPkg
-			}
+		if rel, ok := strings.CutPrefix(p, prefix+"/pkg/mod/"); ok {
+			c.locate(rel, pathJoin(dest, "pkg/mod", rel), GoPkg)
 			return true
 		}
 	}
 	// Check Go modules.
 	// Go module path detection only works with stack traces created on the local
 	// file system.
-	for prefix, pkg := range localgomods {
-		if !strings.HasPrefix(c.RemoteSrcPath, prefix+"/") {
+	for prefix, pkg := range sn.LocalGomods {
+		rel, ok := strings.CutPrefix(p, prefix+"/")
+		if !ok {
 			continue
 		}
-		c.RelSrcPath = c.RemoteSrcPath[len(prefix)+1:]
-		c.LocalSrcPath = c.RemoteSrcPath
-		if i := strings.LastIndexByte(c.RelSrcPath, '/'); i != -1 {
-			c.ImportPath = pkg + "/" + c.RelSrcPath[:i]
+		c.locate(rel, p, GoMod)
+		if before, _, ok := strings.CutLast(rel, "/"); ok {
+			c.ImportPath = pkg + "/" + before
 		} else {
 			c.ImportPath = pkg
 		}
-		if c.Location == LocationUnknown {
-			c.Location = GoMod
-		}
 		return true
 	}
-	// Maybe the path is just absolute and exists?
 	return false
+}
+
+// locate sets RelSrcPath to rel, LocalSrcPath to local, ImportPath to the
+// directory of rel if it has one, and Location to l unless [Call.init] set it.
+func (c *Call) locate(rel, local string, l Location) {
+	c.RelSrcPath = rel
+	c.LocalSrcPath = local
+	if before, _, ok := strings.CutLast(rel, "/"); ok {
+		c.ImportPath = before
+	}
+	if c.Location == LocationUnknown {
+		c.Location = l
+	}
 }
 
 // equal returns true only if both calls are exactly equal.
@@ -939,11 +948,11 @@ func (s *Stack) less(r *Stack) bool {
 
 // updateLocations calls updateLocations on each call frame and returns true if
 // they were all resolved.
-func (s *Stack) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
+func (s *Stack) updateLocations(sn *Snapshot) bool {
 	// If there were none, it was "resolved".
 	r := true
 	for i := range s.Calls {
-		r = s.Calls[i].updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+		r = s.Calls[i].updateLocations(sn) && r
 	}
 	return r
 }
@@ -974,9 +983,9 @@ func (a *Ancestor) equal(r *Ancestor) bool {
 
 // updateLocations calls updateLocations on both CreatedBy and Stack and
 // returns true if they were both resolved.
-func (a *Ancestor) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
-	r := a.CreatedBy.updateLocations(goroot, localgoroot, localgomods, gopaths)
-	return a.Stack.updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+func (a *Ancestor) updateLocations(sn *Snapshot) bool {
+	r := a.CreatedBy.updateLocations(sn)
+	return a.Stack.updateLocations(sn) && r
 }
 
 // Signature represents the signature of one or multiple goroutines.
@@ -1134,12 +1143,12 @@ func (s *Signature) frames() iter.Seq[*Call] {
 
 // updateLocations calls updateLocations on CreatedBy, Ancestors and Stack and
 // returns true if they were all resolved.
-func (s *Signature) updateLocations(goroot, localgoroot string, localgomods, gopaths map[string]string) bool {
-	r := s.CreatedBy.updateLocations(goroot, localgoroot, localgomods, gopaths)
+func (s *Signature) updateLocations(sn *Snapshot) bool {
+	r := s.CreatedBy.updateLocations(sn)
 	for i := range s.Ancestors {
-		r = s.Ancestors[i].updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+		r = s.Ancestors[i].updateLocations(sn) && r
 	}
-	r = s.Stack.updateLocations(goroot, localgoroot, localgomods, gopaths) && r
+	r = s.Stack.updateLocations(sn) && r
 	return r
 }
 
@@ -1329,6 +1338,10 @@ var stdFirst = map[string]struct{}{
 	"vendor":    {},
 	"weak":      {},
 }
+
+// reTestMain matches the source path of the main package that 'go test'
+// generates; see [Call.isTestMain].
+var reTestMain = regexp.MustCompile(`^(?:(?:.*/)?go-build\d+/b\d+/)?_testmain\.go$`)
 
 // reMethodSymbol matches a method name and captures its type and method, e.g.
 // "(*T).M".

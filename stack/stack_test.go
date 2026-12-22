@@ -669,9 +669,13 @@ func TestCall(t *testing.T) {
 				compareString(t, line.DirSrc, c.DirSrc)
 				compareString(t, line.SrcName, c.SrcName)
 				// Equivalent of calling GuessPaths().
-				gp := map[string]string{"/gpremote": "/gplocal"}
-				gm := map[string]string{"/gomod": "example.com/foo"}
-				if !c.updateLocations("/grremote", "/grlocal", gm, gp) {
+				sn := &Snapshot{
+					LocalGOROOT:   "/grlocal",
+					RemoteGOROOT:  "/grremote",
+					RemoteGOPATHs: map[string]string{"/gpremote": "/gplocal"},
+					LocalGomods:   map[string]string{"/gomod": "example.com/foo"},
+				}
+				if !c.updateLocations(sn) {
 					t.Error("Unexpected")
 				}
 				compareString(t, line.ImportPath, c.ImportPath)
@@ -928,7 +932,7 @@ func TestCall(t *testing.T) {
 			"gomod_no_domain",
 			func() Call {
 				c := newCall("probe/lib.F", Args{}, "/src/probe/lib/lib.go", 3)
-				c.updateLocations(goroot, goroot, map[string]string{"/src/probe": "probe"}, gopaths)
+				c.updateLocations(&Snapshot{LocalGOROOT: goroot, RemoteGOROOT: goroot, RemoteGOPATHs: gopaths, LocalGomods: map[string]string{"/src/probe": "probe"}})
 				return c
 			}(),
 			"file:///src/probe/lib/lib.go",
@@ -939,7 +943,7 @@ func TestCall(t *testing.T) {
 			"cgo_stdlib",
 			func() Call {
 				c := newCCall("runtime.asmcgocall", goroot+"/src/runtime/asm_amd64.s", 970, 0x47e043)
-				c.updateLocations(goroot, goroot, gomods, gopaths)
+				c.updateLocations(localRoots())
 				return c
 			}(),
 			template.URL("https://github.com/golang/go/blob/" + ver + "/src/runtime/asm_amd64.s#L970"), //nolint:gosec // Built from the local toolchain version.
@@ -1511,9 +1515,14 @@ func newCCall(f, s string, l int, pc uint64) Call {
 	return c
 }
 
+// localRoots returns the roots that path guessing finds for this module.
+func localRoots() *Snapshot {
+	return &Snapshot{LocalGOROOT: goroot, RemoteGOROOT: goroot, RemoteGOPATHs: gopaths, LocalGomods: gomods}
+}
+
 func newCallLocal(f string, a Args, s string, l int) Call {
 	c := newCall(f, a, s, l)
-	r := c.updateLocations(goroot, goroot, gomods, gopaths)
+	r := c.updateLocations(localRoots())
 	if !r {
 		panic("Unexpected")
 	}

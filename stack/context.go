@@ -48,7 +48,7 @@ type Opts struct {
 	// what was found in the snapshot.
 	//
 	// Initializes in Snapshot the following members: RemoteGOROOT,
-	// RemoteGOPATHs, LocalGomoduleRoot and GomodImportPath.
+	// RemoteGOPATHs and LocalGomods.
 	//
 	// This is done by scanning the local disk, so be warned of performance
 	// impact.
@@ -143,6 +143,11 @@ type Snapshot struct {
 
 	// Disallow initialization with unnamed parameters.
 	_ struct{}
+
+	// trimmed maps each source path that a -trimpath build prints without
+	// root, of the standard library or of the module cache, to the local file
+	// that findRoots() found for it.
+	trimmed map[string]string
 }
 
 // ScanSnapshot scans the Reader for the output from [runtime.Stack]() in br.
@@ -356,7 +361,7 @@ func (s *Snapshot) guessPaths() bool {
 	for _, r := range s.Goroutines {
 		// Note that this is important to call it even if
 		// s.RemoteGOROOT == s.LocalGOROOT.
-		b = r.updateLocations(s.RemoteGOROOT, s.LocalGOROOT, s.LocalGomods, s.RemoteGOPATHs) && b
+		b = r.updateLocations(s) && b
 	}
 	return b
 }
@@ -414,12 +419,15 @@ func (s *Snapshot) findRoots() int {
 	// TODO(maruel): Reduce memory allocations in this function.
 	s.RemoteGOPATHs = map[string]string{}
 	s.LocalGomods = map[string]string{}
+	s.trimmed = map[string]string{}
 	missing := 0
 	gmc := gomodCache{}
 	const src = "/src"
 	// Standard-library frames identify GOROOT before module-cache paths can claim it.
-	// Downloaded toolchains can live inside GOPATH/pkg/mod.
-	if s.RemoteGOROOT == "" && s.LocalGOROOT != "" {
+	// Downloaded toolchains can live inside GOPATH/pkg/mod. A function of the
+	// standard library can be in another of its packages, e.g. time.Sleep in
+	// runtime/time.go, and GOROOT can hold "/src/", so each "/src/" is tried.
+	if s.RemoteGOROOT == "" {
 	findStdlib:
 		for _, g := range s.Goroutines {
 			all := [][]Call{g.Stack.Calls, g.CreatedBy.Calls}
@@ -428,11 +436,21 @@ func (s *Snapshot) findRoots() int {
 			}
 			for _, calls := range all {
 				for i := range calls {
-					c := &calls[i]
-					suffix := src + "/" + c.Func.ImportPath + "/" + c.SrcName
-					if strings.HasSuffix(c.RemoteSrcPath, suffix) && isFile(s.LocalGOROOT+suffix) {
-						s.RemoteGOROOT = strings.TrimSuffix(c.RemoteSrcPath, suffix)
-						break findStdlib
+					p := calls[i].RemoteSrcPath
+					first, _, _ := strings.Cut(calls[i].Func.ImportPath, "/")
+					if _, ok := stdFirst[first]; !ok {
+						continue
+					}
+					for j := 0; ; j++ {
+						k := strings.Index(p[j:], src+"/")
+						if k == -1 {
+							break
+						}
+						j += k
+						if s.isStdFile(p[j+len(src)+1:]) {
+							s.RemoteGOROOT = p[:j]
+							break findStdlib
+						}
 					}
 				}
 			}
@@ -456,6 +474,21 @@ func (s *Snapshot) findRoots() int {
 		}
 
 		// At this point, disk will be looked up.
+		// A -trimpath build prints paths without root; see Call.updateLocations.
+		if rel := modCachePath(f); rel != "" {
+			// The go command places the module cache in the first GOPATH
+			// (modload.Init in cmd/go/internal/modload).
+			if l := s.LocalGOPATHs; len(l) != 0 && isFile(pathJoin(l[0], "pkg/mod", rel)) {
+				s.trimmed[f] = pathJoin(l[0], "pkg/mod", rel)
+			} else {
+				missing++
+			}
+			continue
+		}
+		if s.isStdFile(f) {
+			s.trimmed[f] = pathJoin(s.LocalGOROOT, "src", f)
+			continue
+		}
 		parts := splitPath(f)
 		// Initializes RemoteGOPATHs.
 		found := false
@@ -493,6 +526,14 @@ func (s *Snapshot) findRoots() int {
 		missing++
 	}
 	return missing
+}
+
+// isStdFile reports whether rel, a path relative to GOROOT/src, names a file
+// of the standard library or of the Go toolchain in LocalGOROOT.
+func (s *Snapshot) isStdFile(rel string) bool {
+	first, _, _ := strings.Cut(rel, "/")
+	_, ok := stdFirst[first]
+	return ok && s.LocalGOROOT != "" && isFile(s.LocalGOROOT+"/src/"+rel)
 }
 
 // Private stuff.
@@ -1434,6 +1475,23 @@ func hasSrcPrefix(p string, s map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// modCachePath returns the path relative to GOPATH/pkg/mod of the source path
+// p that a -trimpath build prints for a module with a version,
+// "<module>@<version>/<file>", e.g. "github.com/!burnt!sushi/toml@v1.3.2/a.go"
+// for "github.com/BurntSushi/toml@v1.3.2/a.go", or "" for another path. A
+// module path does not start with '/' nor holds ':', as a Windows drive does.
+func modCachePath(p string) string {
+	mod, rest, ok := strings.Cut(p, "@")
+	if !ok || strings.HasPrefix(mod, "/") || strings.IndexByte(mod, ':') != -1 {
+		return ""
+	}
+	v, file, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return escapeModPath(mod+"@"+v) + "/" + file
 }
 
 // getFiles returns all the source files deduped and ordered.

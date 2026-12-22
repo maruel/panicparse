@@ -127,6 +127,22 @@ func unescapeModPath(p string) string {
 	return string(b[:j])
 }
 
+// escapeModPath returns the module path and version p as the module cache
+// escapes it, each upper case letter as '!' followed by the lower case letter,
+// e.g. "github.com/!burnt!sushi/toml@v1.3.2" for
+// "github.com/BurntSushi/toml@v1.3.2"; see [unescapeModPath].
+func escapeModPath(p string) string {
+	var b strings.Builder
+	for _, r := range p {
+		if 'A' <= r && r <= 'Z' {
+			b.WriteByte('!')
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // rePseudo matches a pseudo-version and captures its commit, in the three forms
 // of go.dev/ref/mod#pseudo-versions: "v0.0.0-20200223170610-d5e6a3e2c0ae",
 // "v1.2.3-pre.0.20200223170610-d5e6a3e2c0ae" and
