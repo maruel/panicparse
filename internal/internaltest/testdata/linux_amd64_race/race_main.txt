@@ -1,46 +1,46 @@
 GOTRACEBACK=all
 ==================
 WARNING: DATA RACE
-Read at 0x0000006c7720 by goroutine 8:
+Read at 0x0000006cb760 by goroutine 8:
   main.panicDoRaceRead()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:169 +0x28
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:174 +0x28
   main.panicRaceMain.func1()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:227 +0x49
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:232 +0x49
 
-Previous write at 0x0000006c7720 by main goroutine:
+Previous write at 0x0000006cb760 by main goroutine:
   main.panicDoRaceWrite()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:165 +0x2d
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:170 +0x2d
   main.panicRaceMain()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:230 +0x225
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:235 +0x225
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:81 +0x8f4
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:82 +0x8f4
 
 Goroutine 8 (running) created at:
   main.panicRaceMain()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:225 +0x214
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:230 +0x214
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:81 +0x8f4
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:82 +0x8f4
 ==================
 ==================
 WARNING: DATA RACE
-Read at 0x0000006c7720 by main goroutine:
+Read at 0x0000006cb760 by main goroutine:
   main.panicDoRaceRead()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:169 +0x28
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:174 +0x28
   main.panicRaceMain()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:241 +0x347
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:246 +0x347
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:81 +0x8f4
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:82 +0x8f4
 
-Previous write at 0x0000006c7720 by goroutine 9:
+Previous write at 0x0000006cb760 by goroutine 9:
   main.panicDoRaceWrite()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:165 +0x2d
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:170 +0x2d
   main.panicRaceMain.func2()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:236 +0x35
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:241 +0x35
 
 Goroutine 9 (running) created at:
   main.panicRaceMain()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:235 +0x31e
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:240 +0x31e
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:81 +0x8f4
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:82 +0x8f4
 ==================
 Found 2 data race(s)

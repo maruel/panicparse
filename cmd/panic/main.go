@@ -41,6 +41,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/maruel/panicparse/v2/cmd/panic/internal"
@@ -131,7 +132,8 @@ func panicRaceDisabled(name string) {
 
 // rerunWith runs this executable again with the environment variables env,
 // each "key=value", unless they already have these values, and exits with its
-// exit code. A value replaces the inherited one, e.g. other GODEBUG settings.
+// exit code, or 128 plus the signal number when a signal kills it, as a shell
+// reports it. A value replaces the inherited one, e.g. other GODEBUG settings.
 // The runtime and the race detector read their settings at startup.
 func rerunWith(env ...string) {
 	if !slices.ContainsFunc(env, func(kv string) bool {
@@ -150,6 +152,9 @@ func rerunWith(env ...string) {
 	c.Stderr = os.Stderr
 	if err := c.Run(); err != nil {
 		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			if ws, ok := e.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				os.Exit(128 + int(ws.Signal()))
+			}
 			os.Exit(e.ExitCode())
 		}
 		_, _ = fmt.Fprintln(stdErr, err)
@@ -1092,6 +1097,11 @@ var types = map[string]struct {
 	"race_unnamed_struct": {
 		"cause a race in the method of an unnamed struct and a generic function",
 		panicRaceUnnamedStruct,
+	},
+
+	"sigquit": {
+		"goroutines in system calls on other threads when the main goroutine sends SIGQUIT to its thread; Linux only",
+		panicSigquit,
 	},
 
 	"simple": {

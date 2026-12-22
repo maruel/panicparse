@@ -1,0 +1,256 @@
+GOTRACEBACK=crash
+SIGQUIT: quit
+PC=0x40dece m=2 sigcode=18446744073709551610
+
+goroutine 1 gp=0xc0000081e0 m=2 mp=0xc000032808 [running]:
+internal/runtime/syscall/linux.Syscall6()
+	/goroot/src/internal/runtime/syscall/linux/asm_linux_amd64.s:36 +0xe fp=0xc000044980 sp=0xc000044978 pc=0x40dece
+syscall.RawSyscall6(0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/syscall/syscall_linux.go:65 +0xd fp=0xc0000449c8 sp=0xc000044980 pc=0x4935ed
+syscall.RawSyscall(0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/syscall/syscall_linux.go:56 +0x15 fp=0xc000044a10 sp=0xc0000449c8 pc=0x4935d5
+syscall.Tgkill(0x0?, 0x0?, 0x0?)
+	/goroot/src/syscall/zsyscall_linux_amd64.go:894 +0x25 fp=0xc000044a40 sp=0xc000044a10 pc=0x492665
+main.panicSigquit()
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:63 +0x2df fp=0xc000044c38 sp=0xc000044a40 pc=0x4d91df
+main.main()
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:82 +0x7c2 fp=0xc000044eb8 sp=0xc000044c38 pc=0x4d34e2
+runtime.main()
+	/goroot/src/runtime/proc.go:302 +0x427 fp=0xc000044fe0 sp=0xc000044eb8 pc=0x44acc7
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc000044fe8 sp=0xc000044fe0 pc=0x4858e1
+
+goroutine 2 gp=0xc000008780 m=nil [force gc (idle)]:
+runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/proc.go:474 +0xca fp=0xc00002efa8 sp=0xc00002ef88 pc=0x47f98a
+runtime.goparkunlock(...)
+	/goroot/src/runtime/proc.go:480
+runtime.forcegchelper()
+	/goroot/src/runtime/proc.go:387 +0xb3 fp=0xc00002efe0 sp=0xc00002efa8 pc=0x44af93
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc00002efe8 sp=0xc00002efe0 pc=0x4858e1
+created by runtime.init.7 in goroutine 1
+	/goroot/src/runtime/proc.go:375 +0x1a
+
+goroutine 3 gp=0xc000008960 m=nil [GC sweep wait]:
+runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/proc.go:474 +0xca fp=0xc00002f788 sp=0xc00002f768 pc=0x47f98a
+runtime.goparkunlock(...)
+	/goroot/src/runtime/proc.go:480
+runtime.bgsweep(0xc00003c000)
+	/goroot/src/runtime/mgcsweep.go:279 +0x94 fp=0xc00002f7c8 sp=0xc00002f788 pc=0x436db4
+runtime.gcenable.gowrap1()
+	/goroot/src/runtime/mgc.go:214 +0x17 fp=0xc00002f7e0 sp=0xc00002f7c8 pc=0x4778b7
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc00002f7e8 sp=0xc00002f7e0 pc=0x4858e1
+created by runtime.gcenable in goroutine 1
+	/goroot/src/runtime/mgc.go:214 +0x66
+
+goroutine 4 gp=0xc000008b40 m=nil [GC scavenge wait]:
+runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/proc.go:474 +0xca fp=0xc00002ff78 sp=0xc00002ff58 pc=0x47f98a
+runtime.goparkunlock(...)
+	/goroot/src/runtime/proc.go:480
+runtime.(*scavengerState).park(0x604860)
+	/goroot/src/runtime/mgcscavenge.go:425 +0x49 fp=0xc00002ffa8 sp=0xc00002ff78 pc=0x434989
+runtime.bgscavenge(0xc00003c000)
+	/goroot/src/runtime/mgcscavenge.go:653 +0x3c fp=0xc00002ffc8 sp=0xc00002ffa8 pc=0x434edc
+runtime.gcenable.gowrap2()
+	/goroot/src/runtime/mgc.go:215 +0x17 fp=0xc00002ffe0 sp=0xc00002ffc8 pc=0x477877
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc00002ffe8 sp=0xc00002ffe0 pc=0x4858e1
+created by runtime.gcenable in goroutine 1
+	/goroot/src/runtime/mgc.go:215 +0xa5
+
+goroutine 5 gp=0xc0000090e0 m=nil [GOMAXPROCS updater (idle)]:
+runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/proc.go:474 +0xca fp=0xc00002e788 sp=0xc00002e768 pc=0x47f98a
+runtime.goparkunlock(...)
+	/goroot/src/runtime/proc.go:480
+runtime.updateMaxProcsGoroutine()
+	/goroot/src/runtime/proc.go:7146 +0xe7 fp=0xc00002e7e0 sp=0xc00002e788 pc=0x458387
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc00002e7e8 sp=0xc00002e7e0 pc=0x4858e1
+created by runtime.defaultGOMAXPROCSUpdateEnable in goroutine 1
+	/goroot/src/runtime/proc.go:7134 +0x37
+
+goroutine 6 gp=0xc0000092c0 m=nil [finalizer wait]:
+runtime.gopark(0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/proc.go:474 +0xca fp=0xc000030620 sp=0xc000030600 pc=0x47f98a
+runtime.runFinalizers()
+	/goroot/src/runtime/mfinal.go:210 +0x107 fp=0xc0000307e0 sp=0xc000030620 pc=0x428187
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc0000307e8 sp=0xc0000307e0 pc=0x4858e1
+created by runtime.createfing in goroutine 1
+	/goroot/src/runtime/mfinal.go:172 +0x3d
+
+goroutine 7 gp=0xc0000094a0 m=0 mp=0x605920 [syscall]:
+syscall.Syscall(0x0, 0x4, 0xc000030f57, 0x1)
+	/goroot/src/syscall/syscall_linux.go:74 +0x25 fp=0xc000030ec0 sp=0xc000030e60 pc=0x493625
+syscall.read(0x0?, {0x0?, 0x0?, 0x0?})
+	/goroot/src/syscall/zsyscall_linux_amd64.go:736 +0x38 fp=0xc000030f00 sp=0xc000030ec0 pc=0x492578
+syscall.Read(0x0?, {0x0?, 0x0?, 0x0?})
+	/goroot/src/syscall/syscall_unix.go:183 +0x18 fp=0xc000030f30 sp=0xc000030f00 pc=0x4917b8
+main.readBlocked(0x4, 0xc000016060)
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:72 +0x85 fp=0xc000030fb0 sp=0xc000030f30 pc=0x4d94e5
+main.panicSigquit.gowrap1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:49 +0x2a fp=0xc000030fe0 sp=0xc000030fb0 pc=0x4dac6a
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc000030fe8 sp=0xc000030fe0 pc=0x4858e1
+created by main.panicSigquit in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:49 +0x1b0
+
+goroutine 8 gp=0xc000009a40 m=3 mp=0xc000033008 [running]:
+	goroutine running on other thread; stack unavailable
+created by main.panicSigquit in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:59 +0x27f
+
+rax    0x0
+rbx    0x0
+rcx    0x0
+rdx    0x0
+rdi    0x0
+rsi    0x0
+rbp    0x0
+rsp    0x0
+r8     0x0
+r9     0x0
+r10    0x0
+r11    0x0
+r12    0x0
+r13    0x0
+r14    0x0
+r15    0x0
+rip    0x0
+rflags 0x0
+cs     0x0
+fs     0x0
+gs     0x0
+
+-----
+
+SIGQUIT: quit
+PC=0x40decc m=0 sigcode=0
+
+goroutine 7 gp=0xc0000094a0 m=0 mp=0x605920 [syscall]:
+syscall.Syscall(0x0, 0x4, 0xc000030f57, 0x1)
+	/goroot/src/syscall/syscall_linux.go:74 +0x25 fp=0xc000030ec0 sp=0xc000030e60 pc=0x493625
+syscall.read(0x0?, {0x0?, 0x0?, 0x0?})
+	/goroot/src/syscall/zsyscall_linux_amd64.go:736 +0x38 fp=0xc000030f00 sp=0xc000030ec0 pc=0x492578
+syscall.Read(0x0?, {0x0?, 0x0?, 0x0?})
+	/goroot/src/syscall/syscall_unix.go:183 +0x18 fp=0xc000030f30 sp=0xc000030f00 pc=0x4917b8
+main.readBlocked(0x4, 0xc000016060)
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:72 +0x85 fp=0xc000030fb0 sp=0xc000030f30 pc=0x4d94e5
+main.panicSigquit.gowrap1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:49 +0x2a fp=0xc000030fe0 sp=0xc000030fb0 pc=0x4dac6a
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc000030fe8 sp=0xc000030fe0 pc=0x4858e1
+created by main.panicSigquit in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:49 +0x1b0
+rax    0x0
+rbx    0x0
+rcx    0x0
+rdx    0x0
+rdi    0x0
+rsi    0x0
+rbp    0x0
+rsp    0x0
+r8     0x0
+r9     0x0
+r10    0x0
+r11    0x0
+r12    0x0
+r13    0x0
+r14    0x0
+r15    0x0
+rip    0x0
+rflags 0x0
+cs     0x0
+fs     0x0
+gs     0x0
+
+-----
+
+SIGQUIT: quit
+PC=0x487423 m=1 sigcode=0
+
+goroutine 0 gp=0xc0000085a0 m=1 mp=0xc000032008 [idle]:
+runtime.futex(0x606180, 0x80, 0x0, 0xc000021ea0, 0x0, 0x0)
+	/goroot/src/runtime/sys_linux_amd64.s:576 +0x23 fp=0xc000021e70 sp=0xc000021e68 pc=0x487423
+runtime.futexsleep(0x0?, 0x0?, 0x0?)
+	/goroot/src/runtime/os_linux.go:79 +0x9f fp=0xc000021ec0 sp=0xc000021e70 pc=0x444f1f
+runtime.notetsleep_internal(0x606180, 0xdf8475800)
+	/goroot/src/runtime/lock_futex.go:89 +0xb3 fp=0xc000021f00 sp=0xc000021ec0 pc=0x41a7f3
+runtime.notetsleep(0x0?, 0x0?)
+	/goroot/src/runtime/lock_futex.go:112 +0x29 fp=0xc000021f20 sp=0xc000021f00 pc=0x41a929
+runtime.sysmon()
+	/goroot/src/runtime/proc.go:6593 +0x1d2 fp=0xc000021fa0 sp=0xc000021f20 pc=0x456e92
+runtime.mstart1()
+	/goroot/src/runtime/proc.go:1948 +0x93 fp=0xc000021fc8 sp=0xc000021fa0 pc=0x44dfd3
+runtime.mstart0()
+	/goroot/src/runtime/proc.go:1901 +0x75 fp=0xc000021ff8 sp=0xc000021fc8 pc=0x44df15
+runtime.mstart()
+	/goroot/src/runtime/asm_amd64.s:393 +0xa fp=0xc000022000 sp=0xc000021ff8 pc=0x483e6a
+rax    0x0
+rbx    0x0
+rcx    0x0
+rdx    0x0
+rdi    0x0
+rsi    0x0
+rbp    0x0
+rsp    0x0
+r8     0x0
+r9     0x0
+r10    0x0
+r11    0x0
+r12    0x0
+r13    0x0
+r14    0x0
+r15    0x0
+rip    0x0
+rflags 0x0
+cs     0x0
+fs     0x0
+gs     0x0
+
+-----
+
+SIGQUIT: quit
+PC=0x40decc m=3 sigcode=0
+
+goroutine 8 gp=0xc000009a40 m=3 mp=0xc000033008 [running]:
+internal/runtime/syscall/linux.Syscall6()
+	/goroot/src/internal/runtime/syscall/linux/asm_linux_amd64.s:35 +0xc fp=0xc0000316a8 sp=0xc0000316a0 pc=0x40decc
+syscall.RawSyscall6(0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/syscall/syscall_linux.go:65 +0xd fp=0xc0000316f0 sp=0xc0000316a8 pc=0x4935ed
+syscall.RawSyscall(0x0?, 0x0?, 0x0?, 0x0?)
+	/goroot/src/syscall/syscall_linux.go:56 +0x15 fp=0xc000031738 sp=0xc0000316f0 pc=0x4935d5
+main.readRunning(0x4, 0xc000016068)
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:81 +0x5d fp=0xc0000317b0 sp=0xc000031738 pc=0x4d959d
+main.panicSigquit.gowrap2()
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:59 +0x2a fp=0xc0000317e0 sp=0xc0000317b0 pc=0x4dac2a
+runtime.goexit({})
+	/goroot/src/runtime/asm_amd64.s:1264 +0x1 fp=0xc0000317e8 sp=0xc0000317e0 pc=0x4858e1
+created by main.panicSigquit in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main_linux.go:59 +0x27f
+rax    0x0
+rbx    0x0
+rcx    0x0
+rdx    0x0
+rdi    0x0
+rsi    0x0
+rbp    0x0
+rsp    0x0
+r8     0x0
+r9     0x0
+r10    0x0
+r11    0x0
+r12    0x0
+r13    0x0
+r14    0x0
+r15    0x0
+rip    0x0
+rflags 0x0
+cs     0x0
+fs     0x0
+gs     0x0

@@ -3,7 +3,7 @@
 # Use of this source code is governed under the Apache License, Version 2.0
 # that can be found in the LICENSE file.
 
-# Record the goroutine dumps that tests embed, per platform and flavor, with generic local paths.
+# Record the goroutine dumps that tests embed, per platform and flavor, with generic local paths and run-dependent words.
 
 set -euo pipefail
 
@@ -14,6 +14,7 @@ readonly recordings=(
   linux_amd64/args_stale
   linux_amd64/panicweb
   linux_amd64/unnamed_struct
+  linux_amd64_crash/sigquit
   linux_amd64_race/race
   linux_amd64_race/race_main
   linux_amd64_race/race_unnamed_struct
@@ -27,16 +28,31 @@ usage() {
   exit 2
 }
 
-# set_flavor sets the build flags and the exit status of cmd/panic for the
-# flavor of the host directory $1, or fails for an unknown flavor. Optimization
-# and inlining are disabled in the main package, as internaltest.Compile does
-# for the tests that run the scenarios.
+# set_flavor sets the build environment and flags, the GOTRACEBACK setting,
+# the exit status of cmd/panic and whether run-dependent words are made
+# generic, for the flavor of the host directory $1, or fails for an unknown
+# flavor. Optimization and inlining are disabled in the main package, as
+# internaltest.Compile does for the tests that run the scenarios.
 set_flavor() {
   local f="${1#"${goos}_${goarch}"}"
+  build_env=()
+  traceback=all
+  generic=0
   case "${f#_}" in
   '')
     build_flags=(-gcflags='-N -l')
     want_status=2
+    ;;
+  crash)
+    # Every thread prints its registers and the goroutine that it runs, then
+    # the process ends with SIGABRT, 128+6. The heap starts at the same address
+    # in every run; the registers and the words that the runtime marks stale,
+    # e.g. thread IDs and times, still vary, so they are made generic.
+    build_env=(GOEXPERIMENT=norandomizedheapbase64)
+    build_flags=(-gcflags='-N -l')
+    traceback=crash
+    want_status=134
+    generic=1
     ;;
   race)
     build_flags=(-gcflags='-N -l' -race)
@@ -141,6 +157,8 @@ for d in "${local_dirs[@]}"; do
 done
 readonly grep_args
 
+# A run of the crash flavor dumps core unless the limit is zero.
+ulimit -c 0
 tmp="$(mktemp -d)"
 readonly tmp
 pid=''
@@ -153,7 +171,7 @@ cleanup() {
 trap cleanup EXIT
 
 record_panicweb() {
-  "${go_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panicweb" ./cmd/panicweb
+  "${go_env[@]}" "${build_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panicweb" ./cmd/panicweb
   env -i "$tmp/panicweb" -port 1212 &
   pid=$!
   sleep 1
@@ -174,9 +192,9 @@ record_panicweb() {
 
 # record_panic runs the cmd/panic subcommand $1.
 record_panic() {
-  "${go_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panic" ./cmd/panic
+  "${go_env[@]}" "${build_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panic" ./cmd/panic
   local status=0
-  env -i GOTRACEBACK=all "$tmp/panic" "$1" >"$tmp/raw.txt" 2>&1 || status=$?
+  env -i "GOTRACEBACK=$traceback" "$tmp/panic" "$1" >"$tmp/raw.txt" 2>&1 || status=$?
   if [[ $status -ne $want_status ]]; then
     echo "panic $1 exited with $status, want $want_status:" >&2
     cat -- "$tmp/raw.txt" >&2
@@ -195,8 +213,9 @@ for r in "${selected[@]}"; do
   fi
   # Replace the local prefix of each indented source path. The order is the
   # checkout, GOROOT, the module cache, then GOPATH, since each can be below
-  # the next one.
-  ROOT="$root" GOROOT_DIR="$goroot" GOMODCACHE_DIR="$gomodcache" GOPATH_DIRS="$gopath" awk '
+  # the next one. With generic set, replace each register value with 0x0 and
+  # each argument word that the runtime marks stale, "0x...?", with 0x0?.
+  ROOT="$root" GOROOT_DIR="$goroot" GOMODCACHE_DIR="$gomodcache" GOPATH_DIRS="$gopath" GENERIC="$generic" awk '
   BEGIN {
     n = 0
     from[++n] = ENVIRON["ROOT"]; to[n] = "/gopath/src/github.com/maruel/panicparse"
@@ -218,6 +237,13 @@ for r in "${selected[@]}"; do
         $0 = indent to[i] "/" substr(path, length(p) + 1)
         break
       }
+    }
+  }
+  ENVIRON["GENERIC"] == 1 {
+    if ($0 ~ /^[a-z][a-z0-9]* +0x[0-9a-f]+(\t[a-z][a-z0-9]* +0x[0-9a-f]+)?$/) {
+      gsub(/0x[0-9a-f]+/, "0x0")
+    } else {
+      gsub(/0x[0-9a-f]+\?/, "0x0?")
     }
   }
   { print }
