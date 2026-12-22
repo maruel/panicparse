@@ -66,6 +66,70 @@ func TestProcess(t *testing.T) {
 		"\t??:8 +0x18",
 		"",
 	}, "\n")
+	// Captured from go1.27.5 with GORACE=print_full_thread_history=1: a
+	// previous access by the main goroutine, then a report that prints the
+	// creation of goroutines 12 and 9, which created goroutines 13 and 10.
+	races := strings.Join([]string{
+		"==================",
+		"WARNING: DATA RACE",
+		"Read at 0x00000060e1e8 by goroutine 7:",
+		"  main.read()",
+		"      /gopath/src/probe/main.go:24 +0x28",
+		"  main.mainPrev.func1()",
+		"      /gopath/src/probe/main.go:65 +0x3d",
+		"",
+		"Previous write at 0x00000060e1e8 by main goroutine:",
+		"  main.write()",
+		"      /gopath/src/probe/main.go:21 +0x3a",
+		"  main.mainPrev()",
+		"      /gopath/src/probe/main.go:68 +0xe6",
+		"  main.main()",
+		"      /gopath/src/probe/main.go:149 +0x4f5",
+		"",
+		"Goroutine 7 (running) created at:",
+		"  main.mainPrev()",
+		"      /gopath/src/probe/main.go:63 +0xdc",
+		"  main.main()",
+		"      /gopath/src/probe/main.go:149 +0x4f5",
+		"==================",
+		"==================",
+		"WARNING: DATA RACE",
+		"Read at 0x00000060e1d8 by goroutine 13:",
+		"  main.read()",
+		"      /gopath/src/probe/main.go:24 +0x28",
+		"  main.nested.func2.1()",
+		"      /gopath/src/probe/main.go:79 +0x24",
+		"",
+		"Previous write at 0x00000060e1d8 by goroutine 10:",
+		"  main.write()",
+		"      /gopath/src/probe/main.go:21 +0x3a",
+		"  main.nested.func1.gowrap1()",
+		"      /gopath/src/probe/main.go:75 +0x2e",
+		"",
+		"Goroutine 13 (running) created at:",
+		"  main.nested.func2()",
+		"      /gopath/src/probe/main.go:79 +0x24",
+		"",
+		"Goroutine 10 (finished) created at:",
+		"  main.nested.func1()",
+		"      /gopath/src/probe/main.go:75 +0x77",
+		"",
+		"Goroutine 12 (finished) created at:",
+		"  main.nested()",
+		"      /gopath/src/probe/main.go:78 +0x3a",
+		"  main.main()",
+		"      /gopath/src/probe/main.go:150 +0x4fa",
+		"",
+		"Goroutine 9 (finished) created at:",
+		"  main.nested()",
+		"      /gopath/src/probe/main.go:74 +0x24",
+		"  main.main()",
+		"      /gopath/src/probe/main.go:150 +0x4fa",
+		"==================",
+		"Found 2 data race(s)",
+		"exit status 66",
+		"",
+	}, "\n")
 	data := []struct {
 		name    string
 		in      string
@@ -159,6 +223,36 @@ func TestProcess(t *testing.T) {
 				"    main main.go:924 init.func10()\n" +
 				"    main main.go:78  main()\n\n" +
 				"Yo\n",
+		},
+		{
+			name:    "Races",
+			in:      races,
+			palette: &Palette{},
+			simil:   stack.AnyPointer,
+			path:    basePath,
+			want: "7: running [Created by main.mainPrev @ main.go:63] Race read @ 0x0060e1e8\n" +
+				"    main main.go:24  read()\n" +
+				"    main main.go:65  mainPrev.func1()\n" +
+				"\n" +
+				"1: Race write @ 0x0060e1e8\n" +
+				"    main main.go:21  write()\n" +
+				"    main main.go:68  mainPrev()\n" +
+				"    main main.go:149 main()\n" +
+				"\n" +
+				"13: running [Created by main.nested.func2 @ main.go:79] Race read @ 0x0060e1d8\n" +
+				"    main main.go:24 read()\n" +
+				"    main main.go:79 nested.func2.1()\n" +
+				"\n" +
+				"10: finished [Created by main.nested.func1 @ main.go:75] Race write @ 0x0060e1d8\n" +
+				"    main main.go:21 write()\n" +
+				"    main main.go:75 nested.func1.gowrap1()\n" +
+				"\n" +
+				"12: finished [Created by main.nested @ main.go:78]\n" +
+				"\n" +
+				"9: finished [Created by main.nested @ main.go:74]\n" +
+				"\n" +
+				"Found 2 data race(s)\n" +
+				"exit status 66\n",
 		},
 		{
 			name:    "UnknownFileBasePath",

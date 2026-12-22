@@ -2560,6 +2560,282 @@ func TestScanSnapshot(t *testing.T) {
 					},
 				},
 
+				// Captured from go1.27.5 on linux/amd64: the race runtime names the
+				// main goroutine, whose creation it does not print. The text after
+				// the footer is the suffix.
+				{
+					name: "RaceMainGoroutine",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x00000060e1d8 by goroutine 7:",
+						"  main.read()",
+						"      /gopath/src/probe/main.go:24 +0x28",
+						"  main.mainPrev.func1()",
+						"      /gopath/src/probe/main.go:65 +0x3d",
+						"",
+						"Previous write at 0x00000060e1d8 by main goroutine:",
+						"  main.write()",
+						"      /gopath/src/probe/main.go:21 +0x3a",
+						"  main.mainPrev()",
+						"      /gopath/src/probe/main.go:68 +0xe6",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:112 +0x244",
+						"",
+						"Goroutine 7 (running) created at:",
+						"  main.mainPrev()",
+						"      /gopath/src/probe/main.go:63 +0xdc",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:112 +0x244",
+						string(raceHeaderFooter),
+						"Found 1 data race(s)",
+						"exit status 66",
+						"",
+					},
+					suffix: "Found 1 data race(s)\nexit status 66\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.mainPrev", Args{}, "/gopath/src/probe/main.go", 63),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 112),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
+									newCall("main.mainPrev.func1", Args{}, "/gopath/src/probe/main.go", 65),
+								},
+							},
+							ID:       7,
+							First:    true,
+							RaceAddr: 0x60e1d8,
+						},
+						{
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.write", Args{}, "/gopath/src/probe/main.go", 21),
+									newCall("main.mainPrev", Args{}, "/gopath/src/probe/main.go", 68),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 112),
+								},
+							},
+							ID:        1,
+							RaceWrite: true,
+							RaceAddr:  0x60e1d8,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64: the current access is by
+				// the main goroutine.
+				{
+					name: "RaceMainGoroutineFirst",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x00000060e1d8 by main goroutine:",
+						"  main.read()",
+						"      /gopath/src/probe/main.go:24 +0x28",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:110 +0x370",
+						"",
+						"Previous write at 0x00000060e1d8 by goroutine 7:",
+						"  main.write()",
+						"      /gopath/src/probe/main.go:21 +0x3a",
+						"  main.main.gowrap1()",
+						"      /gopath/src/probe/main.go:108 +0x2e",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:108 +0x357",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 110),
+								},
+							},
+							ID:       1,
+							First:    true,
+							RaceAddr: 0x60e1d8,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 108)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.write", Args{}, "/gopath/src/probe/main.go", 21),
+									newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 108),
+								},
+							},
+							ID:        7,
+							RaceWrite: true,
+							RaceAddr:  0x60e1d8,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64 with
+				// GORACE=print_full_thread_history=1: the race runtime also prints the
+				// creation of goroutines 10 and 7, which created goroutines 11 and 8.
+				{
+					name: "RaceFullThreadHistory",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x00000060e1d8 by goroutine 11:",
+						"  main.read()",
+						"      /gopath/src/probe/main.go:24 +0x28",
+						"  main.nested.func2.1()",
+						"      /gopath/src/probe/main.go:79 +0x24",
+						"",
+						"Previous write at 0x00000060e1d8 by goroutine 8:",
+						"  main.write()",
+						"      /gopath/src/probe/main.go:21 +0x3a",
+						"  main.nested.func1.gowrap1()",
+						"      /gopath/src/probe/main.go:75 +0x2e",
+						"",
+						"Goroutine 11 (running) created at:",
+						"  main.nested.func2()",
+						"      /gopath/src/probe/main.go:79 +0x24",
+						"",
+						"Goroutine 8 (finished) created at:",
+						"  main.nested.func1()",
+						"      /gopath/src/probe/main.go:75 +0x77",
+						"",
+						"Goroutine 10 (finished) created at:",
+						"  main.nested()",
+						"      /gopath/src/probe/main.go:78 +0x3a",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:152 +0x1ea",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  main.nested()",
+						"      /gopath/src/probe/main.go:74 +0x24",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:152 +0x1ea",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.nested.func2", Args{}, "/gopath/src/probe/main.go", 79)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
+									newCall("main.nested.func2.1", Args{}, "/gopath/src/probe/main.go", 79),
+								},
+							},
+							ID:       11,
+							First:    true,
+							RaceAddr: 0x60e1d8,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.nested.func1", Args{}, "/gopath/src/probe/main.go", 75)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.write", Args{}, "/gopath/src/probe/main.go", 21),
+									newCall("main.nested.func1.gowrap1", Args{}, "/gopath/src/probe/main.go", 75),
+								},
+							},
+							ID:        8,
+							RaceWrite: true,
+							RaceAddr:  0x60e1d8,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.nested", Args{}, "/gopath/src/probe/main.go", 78),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 152),
+								},
+							},
+							ID: 10,
+						},
+						{
+							State: "finished",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.nested", Args{}, "/gopath/src/probe/main.go", 74),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 152),
+								},
+							},
+							ID: 7,
+						},
+					},
+				},
+
+				// The race runtime prints "[failed to restore the stack]" in place
+				// of an empty stack; see PrintStack() in tsan_report.cpp. No run
+				// printed it: the runtime drops a report whose previous access it
+				// cannot restore. In this report captured from go1.24.0 on
+				// linux/amd64, it replaces the stacks of goroutine 7.
+				{
+					name: "RaceNoStack",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x000000607690 by goroutine 9:",
+						"  main.read()",
+						"      /gopath/src/probe/main.go:24 +0x28",
+						"  main.race.func2()",
+						"      /gopath/src/probe/main.go:37 +0x2e",
+						"",
+						"Previous write at 0x000000607690 by goroutine 7:",
+						"  [failed to restore the stack]",
+						"",
+						"Goroutine 9 (running) created at:",
+						"  main.race()",
+						"      /gopath/src/probe/main.go:36 +0x176",
+						"  main.main()",
+						"      /gopath/src/probe/main.go:98 +0x90",
+						"",
+						"Goroutine 7 (finished) created at:",
+						"  [failed to restore the stack]",
+						string(raceHeaderFooter),
+						"",
+					},
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{
+									newCall("main.race", Args{}, "/gopath/src/probe/main.go", 36),
+									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 98),
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
+									newCall("main.race.func2", Args{}, "/gopath/src/probe/main.go", 37),
+								},
+							},
+							ID:       9,
+							First:    true,
+							RaceAddr: 0x607690,
+						},
+						{
+							State:     "finished",
+							ID:        7,
+							RaceWrite: true,
+							RaceAddr:  0x607690,
+						},
+					},
+				},
+
 				{
 					name: "RaceHdr1Err",
 					in: []string{
@@ -3252,6 +3528,50 @@ func TestScanSnapshot(t *testing.T) {
 							ID:        9,
 							CreatorID: 8,
 							First:     true,
+						},
+					},
+				},
+
+				// The race runtime prints the current access first; see PrintMop()
+				// in tsan_report.cpp. The lines are from a report captured from
+				// go1.27.5 on linux/amd64.
+				{
+					name: "RacePreviousFirstErr",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Previous write at 0x00000060e1d8 by goroutine 7:",
+						"  main.write()",
+						"      /gopath/src/probe/main.go:21 +0x3a",
+						"",
+					},
+					suffix: "Previous write at 0x00000060e1d8 by goroutine 7:\n  main.write()\n      /gopath/src/probe/main.go:21 +0x3a\n",
+					err:    errors.New("expected race condition, got: \"Previous write at 0x00000060e1d8 by goroutine 7:\""),
+				},
+
+				// A report has one current access.
+				{
+					name: "RaceSecondCurrentErr",
+					in: []string{
+						string(raceHeaderFooter),
+						string(raceHeader),
+						"Read at 0x00000060e1d8 by main goroutine:",
+						"  main.read()",
+						"      /gopath/src/probe/main.go:24 +0x28",
+						"",
+						"Write at 0x00000060e1d8 by goroutine 7:",
+						"",
+					},
+					suffix: "Write at 0x00000060e1d8 by goroutine 7:\n",
+					err:    errors.New("expected an operator or goroutine, got: \"Write at 0x00000060e1d8 by goroutine 7:\""),
+					want: []*Goroutine{
+						{
+							Stack: Stack{
+								Calls: []Call{newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24)},
+							},
+							ID:       1,
+							First:    true,
+							RaceAddr: 0x60e1d8,
 						},
 					},
 				},

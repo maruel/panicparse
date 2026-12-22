@@ -82,10 +82,15 @@ func (p *Palette) GoroutineHeader(g *stack.Goroutine, pf pathFormat, multipleGor
 		}
 		extra += fmt.Sprintf("%s%s Race %s @ 0x%08x", p.EOLReset, p.Race, r, g.RaceAddr)
 	}
+	state := ""
+	if g.State != "" {
+		// A race report does not print the state of the main goroutine.
+		state = " " + g.State
+	}
 	return fmt.Sprintf(
-		"%s%d: %s%s%s\n",
+		"%s%d:%s%s%s\n",
 		p.routineColor(g.First, multipleGoroutines), g.ID,
-		g.State, extra,
+		state, extra,
 		p.EOLReset)
 }
 
@@ -223,9 +228,7 @@ func (pf pathFormat) formatCall(c *stack.Call) string {
 			return fmt.Sprintf("%s:%d", c.LocalSrcPath, c.Line)
 		}
 		return fmt.Sprintf("%s:%d", c.RemoteSrcPath, c.Line)
-	case basePath:
-		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
-	default:
+	default: // basePath
 		return fmt.Sprintf("%s:%d", c.SrcName, c.Line)
 	}
 }

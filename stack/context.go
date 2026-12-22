@@ -150,30 +150,25 @@ type Snapshot struct {
 	trimmed map[string]string
 }
 
-// ScanSnapshot scans the Reader for the output from [runtime.Stack]() in br.
+// ScanSnapshot scans in for the first snapshot: goroutines as [runtime.Stack]
+// or a crash prints them, or a race detector report.
 //
-// Returns nil *Snapshot if no stack trace was detected.
+// It writes the lines before the snapshot to prefix. It returns a nil
+// *Snapshot when it finds none.
 //
-// If a Snapshot is returned, you can call the function again to find another
-// trace, or do [io.Copy](br, out) to flush the rest of the stream.
+// The snapshot ends before the first line that does not continue it, or after
+// the footer of a race report. The returned suffix holds the bytes that it
+// read from in past the snapshot: the input continues with suffix, then with
+// the rest of in. Scan [io.MultiReader]([bytes.NewReader](suffix), in) to find
+// the next snapshot, e.g. a second race report, or write suffix then the rest
+// of in to keep the text that follows.
 //
-// ParseSnapshot processes the output from [runtime.Stack]() or the race detector.
-//
-// Returns a nil *Snapshot if no stack trace was detected and SearchSnapshot()
-// was a false positive.
-//
-// Returns [io.EOF] if all of reader was read.
-//
-// The suffix of the stack trace is returned as []byte.
-//
-// It pipes anything not detected as a panic stack trace from r into out. It
-// assumes there is junk before the actual stack trace. The junk is streamed to
-// out.
+// It returns [io.EOF] when it read all of in. On a parse error, it returns the
+// snapshot parsed so far and suffix starts with the line that failed.
 func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte, error) {
 	if opts == nil || !opts.isValid() {
 		return nil, nil, errors.New("invalid Opts")
 	}
-	// TODO(maruel): Validate opts.
 	s := scanningState{
 		Snapshot: &Snapshot{
 			LocalGOROOT:  opts.LocalGOROOT,
@@ -200,6 +195,9 @@ func ScanSnapshot(in io.Reader, prefix io.Writer, opts *Opts) (*Snapshot, []byte
 					err = err1
 					break
 				}
+			} else if s.state == done {
+				// The footer of a race report.
+				suffix = r.buffered()
 			}
 		}
 	}
@@ -544,6 +542,10 @@ const pathSeparator = string(filepath.Separator)
 // detector cannot symbolize; see raceSymbolizeCode() in src/runtime/race.go.
 const raceUnknownFunc = "??"
 
+// raceMainGoroutineID is the ID of the goroutine that a race report names
+// "main goroutine"; see kMainGoroutineId in tsan_report.cpp.
+const raceMainGoroutineID = 1
+
 var (
 	lockedToThread = []byte("locked to thread")
 	// gotFileFunc. See printAncestorTraceback() in src/runtime/traceback.go.
@@ -553,12 +555,17 @@ var (
 	// gotRaceHeader1, done.
 	raceHeaderFooter = []byte("==================")
 	// gotRaceHeader2.
-	raceHeader             = []byte("WARNING: DATA RACE")
+	raceHeader = []byte("WARNING: DATA RACE")
+	// gotRaceHeader2, betweenRaceOperations.
+	racePrevious = []byte("Previous ")
+	raceWrite    = []byte("write")
+	// gotRaceOperationHeader, gotRaceGoroutineHeader: the stack of a race
+	// report that the race runtime could not restore; see PrintStack() in
+	// tsan_report.cpp.
+	raceNoStack            = []byte("[failed to restore the stack]")
 	crlf                   = []byte("\r\n")
 	lf                     = []byte("\n")
 	commaSpace             = []byte(", ")
-	writeCap               = []byte("Write")
-	writeLow               = []byte("write")
 	threeDots              = []byte("...")
 	underscore             = []byte("_")
 	inaccurateQuestionMark = []byte("?")
@@ -666,42 +673,49 @@ var (
 	// gotFunc, gotRaceOperationFunc, gotRaceGoroutineFunc.
 	reFunc = regexp.MustCompile(`^(.+)\((.*)\)$`)
 
-	// Race:
-	// See https://github.com/llvm/llvm-project/blob/HEAD/compiler-rt/lib/tsan/rtl/tsan_report.cpp
-	// for the code generating these messages. Please note only the block in
-	//   #else  // #if !SANITIZER_GO
-	// is used.
-	// TODO(maruel): "    [failed to restore the stack]\n\n"
-	// TODO(maruel): "Global var %s of size %zu at %p declared at %s:%zu\n".
+	// Race reports: see PrintReport() in the SANITIZER_GO branch of
+	// https://github.com/llvm/llvm-project/blob/HEAD/compiler-rt/lib/tsan/rtl/tsan_report.cpp,
+	// built into src/runtime/race/*.syso. Go only prints "WARNING: DATA RACE"
+	// reports: it calls none of the mutex functions of the race runtime, which
+	// a "WARNING: DEADLOCK" report needs. A report has no location line:
+	// racemalloc() in src/runtime/race.go records no allocation stack, so no
+	// "Heap block", and raceSymbolizeData() only finds heap objects, so no
+	// "Global var".
 
 	// gotRaceOperationFile, gotRaceGoroutineFile
 	// The file line that follows function raceUnknownFunc: the runtime returns
 	// file "-", line 0 and the program counter as the offset.
 	reRaceUnknownFile = regexp.MustCompile(`^(?:\t| +)-:0 \+(0x[0-9a-f]+)$`)
 
-	// gotRaceOperationHeader.
-	reRaceOperationHeader = regexp.MustCompile(`^(Read|Write) at (0x[0-9a-f]+) by goroutine (\d+):$`)
+	// gotRaceHeader2, betweenRaceOperations
+	// The current memory access, then the previous one; see PrintMop().
+	reRaceOperation = regexp.MustCompile(`^(Read|Write|Previous read|Previous write) at (0x[0-9a-f]+) by (?:goroutine (\d+)|main goroutine):$`)
 
-	// gotRaceOperationHeader.
-	reRacePreviousOperationHeader = regexp.MustCompile(`^Previous (read|write) at (0x[0-9a-f]+) by goroutine (\d+):$`)
-
-	// gotRaceGoroutineHeader.
+	// betweenRaceOperations, betweenRaceGoroutines
+	// See PrintThread().
 	reRaceGoroutine = regexp.MustCompile(`^Goroutine (\d+) \((running|finished)\) created at:$`)
-
-	// TODO(maruel): Use it.
-	// reRacePreviousOperationMainHeader = regexp.MustCompile("^Previous (read|write) at (0x[0-9a-f]+) by main goroutine:$").
 )
 
 // state is the state of the scan to detect and process a stack trace.
+//
+// The scan starts in looking. Each state names the states that it comes from
+// and goes to, in declaration order. A line that does not fit moves the scan
+// to done when it may follow a snapshot, back to looking after a lone race
+// header line, and otherwise keeps the state and ends the snapshot with an
+// error. In a goroutine dump, a line whose indentation differs from the one of
+// the goroutine header moves the scan to done.
 type state int
 
-// Initial state is looking. Other states are when a stack trace is detected.
 const (
 	// Haven't found a stack trace yet.
-	// to: gotRoutineHeader, raceHeader1
+	// from: gotRaceHeader1
+	// to: gotRoutineHeader, gotRaceHeader1
 	looking state = iota
 
 	// Done processing a stack trace.
+	// from: betweenRoutine, gotRegisters, gotRoutineHeader, gotFunc, gotCreated,
+	// gotFileFunc, gotFileCreated, gotAncestorElided, gotUnavail,
+	// gotRaceGoroutineFile.
 	done
 
 	// Panic stack trace:.
@@ -709,7 +723,7 @@ const (
 	// Signature: ""
 	// An empty line between goroutines.
 	// from: gotFileFunc, gotFileCreated, gotAncestorElided, gotUnavail
-	// to: gotRoutineHeader, gotRegisters, done
+	// to: done, gotRegisters, gotRoutineHeader
 	betweenRoutine
 	// Regexp: reRegisters, reRelayLine, reRelay
 	// Signature: "rax    0x0", "-----", "SIGQUIT: quit"
@@ -717,52 +731,52 @@ const (
 	// until a goroutine header follows them in the order of reRelay; the
 	// snapshot otherwise ends before them.
 	// from: betweenRoutine, gotFileFunc, gotFileCreated, gotAncestorElided
-	// to: gotRoutineHeader, done
+	// to: done, gotRoutineHeader
 	gotRegisters
 	// Regexp: reRoutineHeader
 	// Signature: "goroutine 1 [running]:"
-	// Goroutine header was found.
-	// from: looking, betweenRoutine, gotRegisters, gotFileFunc of goroutine 0
-	// to: gotUnavail, gotFunc, gotFileFunc
+	// Goroutine header was found. From gotFileFunc, it is the goroutine that a
+	// thread runs after the frames of its system stack, goroutine 0.
+	// from: looking, betweenRoutine, gotRegisters, gotFileFunc
+	// to: done, gotFunc, gotFileFunc, gotUnavail
 	gotRoutineHeader
 	// Signature: "main.main()", "crashC", "main.main(...)"
 	// A function line is held: a Go function when a reFile line follows, the
 	// name that a cgo symbolizer printed, or "non-Go function", when a reCFile
 	// line follows. In an ancestor, only a Go function with "(...)".
 	// from: gotRoutineHeader, gotFileFunc
-	// to: gotFileFunc, done
+	// to: done, gotFileFunc
 	gotFunc
 	// Regexp: reCreated
 	// Signature: "created by main.init.func4"
 	// Goroutine creation line was found.
 	// from: gotFileFunc, gotAncestorElided, gotUnavail
-	// to: gotFileCreated
+	// to: done, gotFileCreated
 	gotCreated
 	// Regexp: reFile, reCFile, reNonGo, reAncestor
 	// Signature: "\t/foo/bar/baz.go:116 +0x35", "[originating from goroutine 1]:"
 	// A frame is complete, or an ancestor starts.
-	// from: gotRoutineHeader, gotFunc, gotFileFunc, gotFileCreated,
-	// gotAncestorElided
-	// to: gotFunc, gotFileFunc, gotCreated, gotAncestorElided, betweenRoutine,
-	// gotRegisters, gotRoutineHeader, done.
+	// from: gotRoutineHeader, gotFunc, gotFileCreated, gotAncestorElided
+	// to: done, betweenRoutine, gotRegisters, gotRoutineHeader, gotFunc,
+	// gotCreated, gotAncestorElided.
 	gotFileFunc
 	// Regexp: reFile
 	// Signature: "\t/foo/bar/baz.go:116 +0x35"
 	// File header was found.
 	// from: gotCreated
-	// to: gotFileFunc, betweenRoutine, gotRegisters, done
+	// to: done, betweenRoutine, gotRegisters, gotFileFunc
 	gotFileCreated
 	// Constant: additionalFramesElided
 	// Signature: "...additional frames elided..."
 	// The runtime filled the frames of an ancestor.
 	// from: gotFileFunc
-	// to: gotCreated, gotFileFunc, betweenRoutine, gotRegisters, done
+	// to: done, betweenRoutine, gotRegisters, gotCreated, gotFileFunc
 	gotAncestorElided
 	// Regexp: reUnavail
 	// Signature: "goroutine running on other thread; stack unavailable"
 	// State when the goroutine stack is instead is reUnavail.
 	// from: gotRoutineHeader
-	// to: betweenRoutine, gotCreated
+	// to: done, betweenRoutine, gotCreated
 	gotUnavail
 
 	// Race detector:.
@@ -770,59 +784,65 @@ const (
 	// Constant: raceHeaderFooter
 	// Signature: "=================="
 	// from: looking
-	// to: done, gotRaceHeader2
+	// to: looking, gotRaceHeader2
 	gotRaceHeader1
 	// Constant: raceHeader
 	// Signature: "WARNING: DATA RACE"
 	// from: gotRaceHeader1
-	// to: done, gotRaceOperationHeader
+	// to: gotRaceOperationHeader
 	gotRaceHeader2
-	// Regexp: reRaceOperationHeader, reRacePreviousOperationHeader
-	// Signature: "Read at 0x00c0000e4030 by goroutine 7:"
+	// Regexp: reRaceOperation
+	// Signature: "Read at 0x00c0000e4030 by goroutine 7:",
+	// "Previous write at 0x00c0000e4030 by main goroutine:"
 	// A race operation was found.
-	// from: gotRaceHeader2
-	// to: done, gotRaceOperationFunc
+	// from: gotRaceHeader2, betweenRaceOperations
+	// to: gotRaceOperationFunc, gotRaceOperationFile
 	gotRaceOperationHeader
 	// Regexp: reFunc
 	// Signature: "  main.panicRace.func1()", "  ??()"
 	// Function that caused the race.
 	// from: gotRaceOperationHeader, gotRaceOperationFile
-	// to: done, gotRaceOperationFile
+	// to: gotRaceOperationFile
 	gotRaceOperationFunc
 	// Regexp: reFile, reRaceUnknownFile
-	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b"
-	// File header that caused the race.
-	// from: gotRaceOperationFunc
-	// to: done, betweenRaceOperations, gotRaceOperationFunc
+	// Constant: raceNoStack
+	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b",
+	// "  [failed to restore the stack]"
+	// File header that caused the race, or the line in place of the stack.
+	// from: gotRaceOperationHeader, gotRaceOperationFunc
+	// to: gotRaceOperationFunc, betweenRaceOperations
 	gotRaceOperationFile
 	// Signature: ""
 	// Empty line between race operations or just after.
 	// from: gotRaceOperationFile
-	// to: done, gotRaceOperationHeader, gotRaceGoroutineHeader
+	// to: gotRaceOperationHeader, gotRaceGoroutineHeader
 	betweenRaceOperations
 
 	// Regexp: reRaceGoroutine
 	// Signature: "Goroutine 7 (running) created at:"
 	// Goroutine header.
 	// from: betweenRaceOperations, betweenRaceGoroutines
-	// to: done, gotRaceOperationHeader
+	// to: gotRaceGoroutineFunc, gotRaceGoroutineFile
 	gotRaceGoroutineHeader
 	// Regexp: reFunc
 	// Signature: "  main.panicRace.func1()", "  ??()"
-	// Function that caused the race.
+	// Function that created the goroutine.
 	// from: gotRaceGoroutineHeader, gotRaceGoroutineFile
-	// to: done, gotRaceGoroutineFile
+	// to: gotRaceGoroutineFile
 	gotRaceGoroutineFunc
 	// Regexp: reFile, reRaceUnknownFile
-	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b"
-	// File header that caused the race.
-	// from: gotRaceGoroutineFunc
-	// to: done, betweenRaceGoroutines, gotRaceGoroutineFunc
+	// Constant: raceNoStack
+	// Signature: "\t/foo/bar/baz.go:116 +0x35", "      -:0 +0x7f41eb82200b",
+	// "  [failed to restore the stack]"
+	// File header that created the goroutine, or the line in place of the
+	// stack.
+	// from: gotRaceGoroutineHeader, gotRaceGoroutineFunc
+	// to: done, gotRaceGoroutineFunc, betweenRaceGoroutines
 	gotRaceGoroutineFile
 	// Signature: ""
 	// Empty line between race stack traces.
 	// from: gotRaceGoroutineFile
-	// to: done, gotRaceGoroutineHeader
+	// to: gotRaceGoroutineHeader
 	betweenRaceGoroutines
 )
 
@@ -848,11 +868,6 @@ type scanningState struct {
 // - found next stack barrier at 0x123; expected
 // - runtime: unexpected return pc for FUNC_NAME called from 0x123.
 func (s *scanningState) scan(line []byte) (bool, error) {
-	/* This is very useful to debug issues in the state machine.
-	defer func() {
-		log.Printf("scan(%q) -> %s", line, s.state)
-	}()
-	//*/
 	var cur *Goroutine
 	if len(s.Goroutines) != 0 {
 		cur = s.Goroutines[len(s.Goroutines)-1]
@@ -1055,31 +1070,23 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		// TODO(maruel): While this shouldn't error out, it should still force the
 		// output of raceHeaderFooter.
 		s.state = looking
-		s.prefix = nil
 		return false, nil
 
 	case gotRaceHeader2:
-		if match := reRaceOperationHeader.FindSubmatch(trimmed); match != nil {
-			w := bytes.Equal(match[1], writeCap)
-			addr, err := strconv.ParseUint(unsafeString(match[2]), 0, 64)
-			if err != nil {
-				return false, fmt.Errorf("failed to parse address on line: %q", bytes.TrimSpace(trimmed))
-			}
-			id, ok := atou(match[3])
-			if !ok {
-				return false, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(trimmed))
-			}
-			if s.Goroutines != nil {
-				panic("internal failure; expected s.Goroutines to be nil")
-			}
-			s.Goroutines = append(make([]*Goroutine, 0, 4), &Goroutine{ID: id, First: true, RaceWrite: w, RaceAddr: addr})
-			s.goroutineIndex = len(s.Goroutines) - 1
-			s.state = gotRaceOperationHeader
-			return true, nil
+		if found, err := s.scanRaceOperation(trimmed); found {
+			return err == nil, err
 		}
 		return false, fmt.Errorf("expected race condition, got: %q", bytes.TrimSpace(trimmed))
 
-	case gotRaceOperationHeader:
+	case gotRaceOperationHeader, gotRaceOperationFile:
+		if s.state == gotRaceOperationFile && len(trimmed) == 0 {
+			s.state = betweenRaceOperations
+			return true, nil
+		}
+		if s.state == gotRaceOperationHeader && bytes.Equal(trimLeftSpace(trimmed), raceNoStack) {
+			s.state = gotRaceOperationFile
+			return true, nil
+		}
 		c := Call{}
 		if found, err := parseFunc(&c, trimLeftSpace(trimmed)); found {
 			// Increase performance by always allocating 4 calls minimally.
@@ -1089,6 +1096,9 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 			cur.Stack.Calls = append(cur.Stack.Calls, c)
 			s.state = gotRaceOperationFunc
 			return err == nil, err
+		}
+		if s.state == gotRaceOperationFile {
+			return false, fmt.Errorf("expected an empty line after a race file, got: %q", trimmed)
 		}
 		return false, fmt.Errorf("expected a function after a race operation, got: %q", trimmed)
 
@@ -1101,62 +1111,53 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		s.state = gotRaceOperationFile
 		return true, nil
 
-	case gotRaceOperationFile:
-		if len(trimmed) == 0 {
-			s.state = betweenRaceOperations
-			return true, nil
-		}
-		c := Call{}
-		if found, err := parseFunc(&c, trimLeftSpace(trimmed)); found {
-			cur.Stack.Calls = append(cur.Stack.Calls, c)
-			s.state = gotRaceOperationFunc
-			return err == nil, err
-		}
-		return false, fmt.Errorf("expected an empty line after a race file, got: %q", trimmed)
-
-	case betweenRaceOperations:
-		// Look for other previous race data operations.
-		if match := reRacePreviousOperationHeader.FindSubmatch(trimmed); match != nil {
-			w := bytes.Equal(match[1], writeLow)
-			addr, err := strconv.ParseUint(unsafeString(match[2]), 0, 64)
-			if err != nil {
-				return false, fmt.Errorf("failed to parse address on line: %q", bytes.TrimSpace(trimmed))
+	case betweenRaceOperations, betweenRaceGoroutines:
+		if s.state == betweenRaceOperations {
+			if found, err := s.scanRaceOperation(trimmed); found {
+				return err == nil, err
 			}
-			id, ok := atou(match[3])
-			if !ok {
-				return false, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(trimmed))
-			}
-			s.Goroutines = append(s.Goroutines, &Goroutine{ID: id, RaceWrite: w, RaceAddr: addr})
-			s.goroutineIndex = len(s.Goroutines) - 1
-			s.state = gotRaceOperationHeader
-			return true, nil
 		}
-		fallthrough
-
-	case betweenRaceGoroutines:
 		if match := reRaceGoroutine.FindSubmatch(trimmed); match != nil {
 			id, ok := atou(match[1])
 			if !ok {
 				return false, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(trimmed))
 			}
-			found := false
-			for i, g := range s.Goroutines {
-				if g.ID == id {
-					g.State = string(match[2])
-					s.goroutineIndex = i
-					found = true
-					break
-				}
+			i := slices.IndexFunc(s.Goroutines, func(g *Goroutine) bool { return g.ID == id })
+			if i == -1 {
+				// With GORACE=print_full_thread_history=1, the race runtime also
+				// prints the goroutines that created those of the report.
+				i = len(s.Goroutines)
+				s.Goroutines = append(s.Goroutines, &Goroutine{ID: id})
 			}
-			if !found {
-				return false, fmt.Errorf("unexpected goroutine ID on line: %q", bytes.TrimSpace(trimmed))
-			}
+			s.Goroutines[i].State = string(match[2])
+			s.goroutineIndex = i
 			s.state = gotRaceGoroutineHeader
 			return true, nil
 		}
 		return false, fmt.Errorf("expected an operator or goroutine, got: %q", trimmed)
 
-		// Race stack traces
+	case gotRaceGoroutineHeader, gotRaceGoroutineFile:
+		if s.state == gotRaceGoroutineFile {
+			if len(trimmed) == 0 {
+				s.state = betweenRaceGoroutines
+				return true, nil
+			}
+			if bytes.Equal(trimmed, raceHeaderFooter) {
+				s.state = done
+				return true, nil
+			}
+		} else if bytes.Equal(trimLeftSpace(trimmed), raceNoStack) {
+			s.state = gotRaceGoroutineFile
+			return true, nil
+		}
+		g := s.Goroutines[s.goroutineIndex]
+		c := Call{}
+		if found, err := parseFunc(&c, trimLeftSpace(trimmed)); found {
+			g.CreatedBy.Calls = append(g.CreatedBy.Calls, c)
+			s.state = gotRaceGoroutineFunc
+			return err == nil, err
+		}
+		return false, fmt.Errorf("expected a function after a race operation or a race file, got: %q", trimmed)
 
 	case gotRaceGoroutineFunc:
 		c := s.Goroutines[s.goroutineIndex].CreatedBy.Calls
@@ -1165,29 +1166,8 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		} else if !found {
 			return false, fmt.Errorf("expected a file after a race function, got: %q", trimmed)
 		}
-		// TODO(maruel): Set s.Goroutines[].CreatedBy.
 		s.state = gotRaceGoroutineFile
 		return true, nil
-
-	case gotRaceGoroutineFile:
-		if len(trimmed) == 0 {
-			s.state = betweenRaceGoroutines
-			return true, nil
-		}
-		if bytes.Equal(trimmed, raceHeaderFooter) {
-			s.state = done
-			return true, nil
-		}
-		fallthrough
-
-	case gotRaceGoroutineHeader:
-		c := Call{}
-		if found, err := parseFunc(&c, trimLeftSpace(trimmed)); found {
-			s.Goroutines[s.goroutineIndex].CreatedBy.Calls = append(s.Goroutines[s.goroutineIndex].CreatedBy.Calls, c)
-			s.state = gotRaceGoroutineFunc
-			return err == nil, err
-		}
-		return false, fmt.Errorf("expected a function after a race operation or a race file, got: %q", trimmed)
 
 	default:
 		return false, errors.New("internal error")
@@ -1268,6 +1248,35 @@ func (s *scanningState) scanRoutineHeader(trimmed []byte) bool {
 	s.prefix = append([]byte{}, match[1]...)
 	s.pending = s.pending[:0]
 	return true
+}
+
+// scanRaceOperation parses the header of a memory access of a race report, the
+// current one then the previous one, and starts its goroutine.
+//
+// It only returns an error if it also returns true.
+func (s *scanningState) scanRaceOperation(trimmed []byte) (bool, error) {
+	m := reRaceOperation.FindSubmatch(trimmed)
+	if m == nil {
+		return false, nil
+	}
+	op, previous := bytes.CutPrefix(m[1], racePrevious)
+	if previous != (len(s.Goroutines) != 0) {
+		return false, nil
+	}
+	addr, err := strconv.ParseUint(unsafeString(m[2]), 0, 64)
+	if err != nil {
+		return true, fmt.Errorf("failed to parse address on line: %q", bytes.TrimSpace(trimmed))
+	}
+	id := raceMainGoroutineID
+	if m[3] != nil {
+		var ok bool
+		if id, ok = atou(m[3]); !ok {
+			return true, fmt.Errorf("failed to parse goroutine id on line: %q", bytes.TrimSpace(trimmed))
+		}
+	}
+	s.Goroutines = append(s.Goroutines, &Goroutine{ID: id, First: !previous, RaceWrite: bytes.EqualFold(op, raceWrite), RaceAddr: addr})
+	s.state = gotRaceOperationHeader
+	return true, nil
 }
 
 // holdRegisters holds a line of a register dump that follows a goroutine and,

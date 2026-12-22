@@ -198,7 +198,7 @@ func Main() error {
 	return process(in, out, p, s, pf, *parse, *rebase, *html, filter, match)
 }
 
-func writeBucketsToConsole(out io.Writer, p *Palette, a *stack.Aggregated, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
+func writeBucketsToConsole(out io.Writer, p *Palette, a *stack.Aggregated, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) {
 	if needsEnv {
 		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
 	}
@@ -217,10 +217,9 @@ func writeBucketsToConsole(out io.Writer, p *Palette, a *stack.Aggregated, pf pa
 		_, _ = io.WriteString(out, p.BucketAncestors(e, srcLen, pkgLen, pf))
 		_, _ = io.WriteString(out, "\n")
 	}
-	return nil
 }
 
-func writeGoroutinesToConsole(out io.Writer, p *Palette, s *stack.Snapshot, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) error {
+func writeGoroutinesToConsole(out io.Writer, p *Palette, s *stack.Snapshot, pf pathFormat, needsEnv bool, filter, match *regexp.Regexp) {
 	if needsEnv {
 		_, _ = io.WriteString(out, "\nTo see all goroutines, visit https://github.com/maruel/panicparse#gotraceback\n\n")
 	}
@@ -235,10 +234,14 @@ func writeGoroutinesToConsole(out io.Writer, p *Palette, s *stack.Snapshot, pf p
 			continue
 		}
 		_, _ = io.WriteString(out, header)
-		_, _ = io.WriteString(out, p.StackLines(&e.Stack, srcLen, pkgLen, pf))
+		// A race report prints no stack for an access or a goroutine creation that
+		// the race runtime could not restore, and only the creation of a goroutine
+		// that created one of the report.
+		if len(e.Stack.Calls) != 0 {
+			_, _ = io.WriteString(out, p.StackLines(&e.Stack, srcLen, pkgLen, pf))
+		}
 		_, _ = io.WriteString(out, "\n")
 	}
-	return nil
 }
 
 func toHTML(h toHTMLer, p string, needsEnv bool) error {
@@ -258,7 +261,7 @@ func toHTML(h toHTMLer, p string, needsEnv bool) error {
 	return err
 }
 
-func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, html string, filter, match *regexp.Regexp, c *stack.Snapshot, _ bool) error {
+func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, html string, filter, match *regexp.Regexp, c *stack.Snapshot) error {
 	log.Printf("GOROOT=%s", c.RemoteGOROOT)
 	log.Printf("GOPATH=%s", c.RemoteGOPATHs)
 	needsEnv := len(c.Goroutines) == 1 && showBanner()
@@ -266,13 +269,15 @@ func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, 
 	if !c.IsRace() {
 		a := c.Aggregate(s)
 		if html == "" {
-			return writeBucketsToConsole(out, p, a, pf, needsEnv, filter, match)
+			writeBucketsToConsole(out, p, a, pf, needsEnv, filter, match)
+			return nil
 		}
 		return toHTML(a, html, needsEnv)
 	}
 	// It's a data race.
 	if html == "" {
-		return writeGoroutinesToConsole(out, p, c, pf, needsEnv, filter, match)
+		writeGoroutinesToConsole(out, p, c, pf, needsEnv, filter, match)
+		return nil
 	}
 	return toHTML(c, html, needsEnv)
 }
@@ -280,6 +285,11 @@ func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, 
 // process copies stdin to stdout and processes any "panic: " line found.
 //
 // If html is used, a stack trace is written to this file instead.
+//
+// TODO: Write every snapshot of the input to the HTML file. Each snapshot
+// overwrites the file, so it holds only the last race report or goroutine
+// dump. This needs a page that holds several snapshots; toHTML and the
+// template in stack/goroutines.tpl render one.
 func process(in io.Reader, out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, parse, rebase bool, html string, filter, match *regexp.Regexp) error {
 	opts := stack.DefaultOpts()
 	if !rebase {
@@ -289,11 +299,11 @@ func process(in io.Reader, out io.Writer, p *Palette, s stack.Similarity, pf pat
 	if !parse {
 		opts.AnalyzeSources = false
 	}
-	for first := true; ; first = false {
+	for {
 		c, suffix, err := stack.ScanSnapshot(in, out, opts)
 		if c != nil {
 			// Process it even if an error occurred.
-			if err1 := processInner(out, p, s, pf, html, filter, match, c, first); err == nil {
+			if err1 := processInner(out, p, s, pf, html, filter, match, c); err == nil {
 				err = err1
 			}
 		}

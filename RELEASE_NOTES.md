@@ -267,6 +267,65 @@
 
   The HTML output shows the frame as `non-Go function pc=0x7f41eb82200b`,
   without a link.
+- `ScanSnapshot` returns the bytes that it read past a race report as the
+  suffix, as it does after goroutines; it dropped them, up to 16 KiB, so a
+  caller that scans the suffix again lost what follows a report. `pp` now
+  prints every report of a run, a goroutine dump that follows a report, and
+  the text after them. It lost what followed the first report, then printed
+  or parsed the rest of a long log from the middle of a line. For a run with
+  two reports, it printed the first one, then nothing:
+
+  ```
+  9: running [Created by main.race @ main.go:36] Race read @ 0x0060e1d8
+      main main.go:24 read()
+      main main.go:37 race.func2()
+
+  7: finished [Created by main.race @ main.go:31] Race write @ 0x0060e1d8
+      main main.go:21 write()
+      main main.go:32 race.func1()
+  ```
+
+  It now continues with:
+
+  ```
+  11: running [Created by main.race2 @ main.go:53] Race read @ 0x0060e1e0
+      main main.go:24 read()
+      main main.go:54 race2.func2()
+
+  10: finished [Created by main.race2 @ main.go:48] Race write @ 0x0060e1e0
+      main main.go:21 write()
+      main main.go:49 race2.func1()
+
+  Found 2 data race(s)
+  exit status 66
+  ```
+
+  `pp -html` writes each snapshot to the same file, so the file now holds the
+  last report or dump of the run.
+- A race report access by the main goroutine,
+  `Read at 0x00000060e1d8 by main goroutine:` or
+  `Previous write at 0x00000060e1e8 by main goroutine:`, is goroutine 1, whose
+  state the report does not print. `pp` failed with
+  `expected race condition` or `expected an operator or goroutine` and
+  printed the rest of the report as text; it now prints:
+
+  ```
+  7: running [Created by main.mainPrev @ main.go:63] Race read @ 0x0060e1e8
+      main main.go:24  read()
+      main main.go:65  mainPrev.func1()
+
+  1: Race write @ 0x0060e1e8
+      main main.go:21  write()
+      main main.go:68  mainPrev()
+      main main.go:103 main()
+  ```
+- With `GORACE=print_full_thread_history=1`, a race report also prints the
+  creation of the goroutines that created those of the report, for which `pp`
+  failed with `unexpected goroutine ID`. Each is a goroutine without access
+  and without stack, e.g. `10: finished [Created by main.nested @ main.go:78]`
+  in `pp`. A `[failed to restore the stack]` line, which the race runtime
+  prints in place of a stack that it could not restore, is an access or a
+  goroutine creation without calls.
 - The HTML output links the documentation of a package to pkg.go.dev, or shows
   the package and function as text when pkg.go.dev has no page for them. The
   standard library linked `https://golang.org/pkg/bufio#Reader.Read` and a
