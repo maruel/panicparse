@@ -63,6 +63,18 @@
   words, keeps its raw words, `T{0x1, 0x2, ...}`. The receiver slot of a method
   of a generic type or of a generic method, where the runtime prints the
   instantiation dictionary, is `dict=0x4a1c0b`.
+- A word that the runtime marks with `?`, as possibly stale, is not decoded in
+  `Args.Processed`, `pp` and the HTML output: it is its name or raw word
+  followed by `?`. A string whose length word is stale printed
+  `string(#2, len=0)`, now `string(#2, len=0x0?)`; a vendored `idna` frame
+  printed `string(#15, len=2648024642384)`, now `string(#15?, len=#11?)`.
+  `error(nil)` with stale words is `error{0x0?, 0x0?}`, `false` is `0x0?`. A
+  complex number with a stale half prints both halves as raw words, and the
+  struct or array that holds it still decodes its other fields:
+  `withC{complex64(0+0i), 0, string(#2, len=0)}` is now
+  `withC{complex64{0x0?, 0x0?}, 0x0?, string(#2?, len=0x0?)}`. A frame that is
+  not decoded, or a bucket that merges goroutines with different values,
+  prints raw words without `?`.
 - The creator of a goroutine, from `created by F in goroutine N`, is the
   function `F` without the ` in goroutine N` suffix; `Func.Complete` held the
   suffix. The new `Goroutine.CreatorID` is `N`, and `Bucket.CreatorIDs` lists

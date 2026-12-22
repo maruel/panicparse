@@ -3702,7 +3702,7 @@ func TestScanSnapshot(t *testing.T) {
 		compareErr(t, nil, s.augment())
 		c := &s.Goroutines[0].Stack.Calls[0]
 		got := []string{c.LocalSrcPath, c.RelSrcPath, c.ImportPath, c.Location.String(), strings.Join(c.Args.Processed, ", ")}
-		want := []string{"webstack/webstack.go", "webstack.go", "main", "GoMod", "ResponseWriter(nil), *Request(0x7386acea1e0)"}
+		want := []string{"webstack/webstack.go", "webstack.go", "main", "GoMod", "ResponseWriter{0x0?, 0x0?}, *Request(0x7386acea1e0?)"}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Fatalf("(-want +got):\n%s", diff)
 		}

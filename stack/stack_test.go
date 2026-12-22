@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -1285,8 +1286,9 @@ func FuzzCall(f *testing.F) {
 				t.Fatalf("decoded value %d is empty: %q", i, call.Args.Processed)
 			}
 		}
-		if diff := cmp.Diff(want.Values, call.Args.Values); diff != "" {
-			t.Fatalf("trace values mutated (-want +got):\n%s", diff)
+		// cmp.Diff takes exponential time in the depth of nested aggregates.
+		if !reflect.DeepEqual(want.Values, call.Args.Values) {
+			t.Fatalf("trace values mutated (-want +got):\n%s", cmp.Diff(want.Values, call.Args.Values))
 		}
 	})
 }
@@ -1687,14 +1689,15 @@ type augmentCase struct {
 
 // augmentCases covers signed stack words, unused high bits of narrow values,
 // receivers, variadics, composite and generic type names, values decoded
-// through type declarations, nested and elided aggregates, and traces that do
-// not match the source. It also seeds FuzzCall.
+// through type declarations, nested and elided aggregates, stale words, and
+// traces that do not match the source. It also seeds FuzzCall.
 func augmentCases() []augmentCase {
 	wantInt := "1311768467015204864"
 	if strconv.IntSize == 32 {
 		wantInt = "-2147483648"
 	}
 	w := func(v uint64) Arg { return Arg{Value: v} }
+	stale := func(v uint64) Arg { return Arg{Value: v, IsInaccurate: true} }
 	agg := func(v ...Arg) Arg { return Arg{IsAggregate: true, Fields: Args{Values: v}} }
 	return []augmentCase{
 		{"func f(v int) {}", []Arg{{Value: 0x1234567880000000}}, []string{wantInt}},
@@ -1816,6 +1819,25 @@ func augmentCases() []augmentCase {
 			},
 			[]string{"string(0x1234, len=_)", "_", "I(_)", "*I(_)", "error{_, 0x0}", "[]int(0x1234 len=2 cap=_)"},
 		},
+		// The runtime marks a word stale with "?": it keeps its raw value. Captured
+		// from go1.27.5 and go1.24.0 on amd64.
+		{
+			"func f(s string, n int) {}",
+			[]Arg{agg(w(0x4830f5), stale(0)), stale(5)},
+			[]string{"string(0x4830f5, len=0x0?)", "0x5?"},
+		},
+		{
+			"func f(a complex128, b complex64) {}",
+			[]Arg{agg(w(0x3ff0000000000000), stale(0)), agg(stale(0), w(0xc0800000))},
+			[]string{"complex128{0x3ff0000000000000, 0x0?}", "complex64{0x0?, 0xc0800000}"},
+		},
+		// A struct holding a stale complex number decodes its fields. Captured from
+		// go1.27.5 on amd64.
+		{
+			"type T struct { C complex64; N int; S string }; func f(v T) {}",
+			[]Arg{agg(agg(stale(0), stale(0)), stale(0), agg(stale(0x4840f5), stale(0)))},
+			[]string{"T{complex64{0x0?, 0x0?}, 0x0?, string(0x4840f5?, len=0x0?)}"},
+		},
 		// Named types decode through their declaration.
 		{"type I int; func f(i I, n int) {}", []Arg{{Value: 7}, {Value: 42}}, []string{"I(7)", "42"}},
 		{
@@ -1901,14 +1923,15 @@ func augmentCases() []augmentCase {
 		},
 		// The source does not match the trace.
 		{"func f(n int) {}", []Arg{{Value: 42}, {IsAggregate: true}, {Value: 43}}, []string{"42", "{}", "0x2b"}},
+		{"func f(n int) {}", []Arg{w(42), agg(w(0x4830f5), stale(0)), stale(5)}, []string{"42", "{0x4830f5, 0?}", "5?"}},
 		{"func f(n int) {}", []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 42}}}}}, []string{"int{0x2a}"}},
 	}
 }
 
 // fuzzTree is an argument tree encoded for FuzzCall, one operation per byte so
 // that a single byte mutation adds or removes a value. The low 2 bits select the
-// operation. A word has the fuzzOffsetTooLarge flag and, from bit 3, the number
-// of little-endian value bytes that follow it, up to 8.
+// operation. A word has the fuzzOffsetTooLarge and fuzzStale flags and, from
+// bit 4, the number of little-endian value bytes that follow it, up to 8.
 type fuzzTree []byte
 
 // encode appends a, terminated by fuzzEnd or fuzzElidedEnd.
@@ -1921,9 +1944,12 @@ func (t *fuzzTree) encode(a *Args) {
 			continue
 		}
 		n := (bits.Len64(v.Value) + 7) / 8
-		op := fuzzWord | byte(n)<<3 //nolint:gosec // n is at most 8.
+		op := fuzzWord | byte(n)<<4 //nolint:gosec // n is at most 8.
 		if v.IsOffsetTooLarge {
 			op |= fuzzOffsetTooLarge
+		}
+		if v.IsInaccurate {
+			op |= fuzzStale
 		}
 		var w [8]byte
 		binary.LittleEndian.PutUint64(w[:], v.Value)
@@ -1945,9 +1971,13 @@ func (t *fuzzTree) decode() Args {
 		switch op & 3 {
 		case fuzzWord:
 			var v [8]byte
-			n := copy(v[:min(int(op>>3), 8)], *t)
+			n := copy(v[:min(int(op>>4), 8)], *t)
 			*t = (*t)[n:]
-			a.Values = append(a.Values, Arg{Value: binary.LittleEndian.Uint64(v[:]), IsOffsetTooLarge: op&fuzzOffsetTooLarge != 0})
+			a.Values = append(a.Values, Arg{
+				Value:            binary.LittleEndian.Uint64(v[:]),
+				IsOffsetTooLarge: op&fuzzOffsetTooLarge != 0,
+				IsInaccurate:     op&fuzzStale != 0,
+			})
 		case fuzzAggregate:
 			a.Values = append(a.Values, Arg{IsAggregate: true, Fields: t.decode()})
 		case fuzzEnd:
@@ -1967,5 +1997,8 @@ const (
 	fuzzElidedEnd
 )
 
-// fuzzOffsetTooLarge flags a fuzzWord.
-const fuzzOffsetTooLarge byte = 4
+// Flags of a fuzzWord.
+const (
+	fuzzOffsetTooLarge byte = 4
+	fuzzStale          byte = 8
+)

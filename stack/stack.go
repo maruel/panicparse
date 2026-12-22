@@ -189,6 +189,7 @@ type Arg struct {
 
 	// IsInaccurate determines if Value is inaccurate. Stacks could have inaccurate values
 	// for arguments passed in registers. The runtime prints a ? for these values.
+	// [Args.Processed] does not decode such a word: it is the word followed by "?".
 	IsInaccurate bool
 
 	// The following are set if IsAggregate == true.
@@ -202,31 +203,52 @@ type Arg struct {
 
 // String prints the argument as the name if present, otherwise as the value.
 func (a *Arg) String() string {
-	if a.Name != "" {
-		return a.Name
-	}
-	if a.IsOffsetTooLarge {
-		return "_"
-	}
-	if a.IsAggregate {
-		return "{" + a.Fields.String() + "}"
-	}
-	if a.Value < uint64(len(zeroToNine)) {
-		return zeroToNine[a.Value : a.Value+1]
-	}
-	return fmt.Sprintf("0x%x", a.Value)
+	return a.text(false)
 }
 
-// wordName returns the name of a non-aggregate argument, or its value in
-// hexadecimal when it has none.
-func (a *Arg) wordName() string {
-	if a.Name != "" {
-		return a.Name
+// text returns the argument as String does; with stale, each word that the
+// runtime marked stale is followed by "?".
+func (a *Arg) text(stale bool) string {
+	var s string
+	switch {
+	case a.Name != "":
+		s = a.Name
+	case a.IsOffsetTooLarge:
+		return "_"
+	case a.IsAggregate:
+		return "{" + a.Fields.text(stale) + "}"
+	case a.Value < uint64(len(zeroToNine)):
+		s = zeroToNine[a.Value : a.Value+1]
+	default:
+		s = fmt.Sprintf("0x%x", a.Value)
 	}
+	if stale && a.IsInaccurate {
+		s += "?"
+	}
+	return s
+}
+
+// wordName returns "_" for a word that the runtime did not print, else the
+// name of a non-aggregate argument, or its value in hexadecimal when it has
+// none, followed by "?" when the runtime marked it stale.
+func (a *Arg) wordName() string {
 	if a.IsOffsetTooLarge {
 		return "_"
 	}
-	return fmt.Sprintf("0x%x", a.Value)
+	s := a.Name
+	if s == "" {
+		s = fmt.Sprintf("0x%x", a.Value)
+	}
+	if a.IsInaccurate {
+		s += "?"
+	}
+	return s
+}
+
+// known returns true when the runtime printed the word and did not mark it
+// stale, so that its value can be decoded.
+func (a *Arg) known() bool {
+	return !a.IsOffsetTooLarge && !a.IsInaccurate
 }
 
 const zeroToNine = "0123456789"
@@ -298,11 +320,11 @@ func (a *Arg) words(n int) ([]Arg, bool) {
 	return v, true
 }
 
-// count returns the word as a decimal length, or "_" when the runtime did not
-// print it.
+// count returns the word as a decimal length, or its wordName when its value
+// is not known.
 func (a *Arg) count() string {
-	if a.IsOffsetTooLarge {
-		return "_"
+	if !a.known() {
+		return a.wordName()
 	}
 	return strconv.FormatUint(a.Value, 10)
 }
@@ -361,14 +383,22 @@ type Args struct {
 }
 
 func (a *Args) String() string {
-	var v []string
-	if len(a.Processed) != 0 {
-		v = a.Processed
-	} else {
-		v = make([]string, 0, len(a.Values))
-		for _, item := range a.Values {
-			v = append(v, item.String())
-		}
+	if len(a.Processed) == 0 {
+		return a.text(false)
+	}
+	v := a.Processed
+	if a.Elided {
+		v = append(v, "...")
+	}
+	return strings.Join(v, ", ")
+}
+
+// text returns the values as String does without Processed; with stale, each
+// word that the runtime marked stale is followed by "?".
+func (a *Args) text(stale bool) string {
+	v := make([]string, 0, len(a.Values)+1)
+	for i := range a.Values {
+		v = append(v, a.Values[i].text(stale))
 	}
 	if a.Elided {
 		v = append(v, "...")
@@ -782,7 +812,7 @@ func (c *Call) augment(r *cacheAST, s *signature) {
 		switch {
 		case i >= len(types):
 			// The source does not match the trace.
-			v = a.String()
+			v = a.text(true)
 		case i == 0 && s.dict && !a.IsAggregate:
 			v = "dict=" + a.wordName()
 		default:

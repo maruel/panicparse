@@ -313,8 +313,11 @@ func (c *cacheAST) loadFile(fileName string) error {
 // A struct or an array prints its fields or elements positionally, each
 // decoded by its own type: "T{42, true, string(0x4a1c0b, len=3), 1.5}".
 //
-// A word that the runtime did not print is "_". It returns false when e cannot
-// be resolved or a does not have the layout of e.
+// A word that the runtime did not print is "_". A word that it marked stale is
+// not decoded: it is its name or hexadecimal value followed by "?", e.g.
+// "string(0x4830f5, len=0x0?)". A complex number with such a half prints both
+// halves as words, e.g. "complex128{0x3ff0000000000000, 0x0?}". It returns
+// false when e cannot be resolved or a does not have the layout of e.
 func (c *cacheAST) value(env typeEnv, e ast.Expr, a *Arg) (string, bool) {
 	name := typeName(e)
 	env, u, ok := c.underlying(env, e)
@@ -331,25 +334,27 @@ func (c *cacheAST) value(env typeEnv, e ast.Expr, a *Arg) (string, bool) {
 				return fmt.Sprintf("%s(%s, len=%s)", name, w[0].wordName(), w[1].count()), true
 			}
 			return "", false
-		case "complex64":
-			if w, ok := a.words(2); ok && !w[0].IsOffsetTooLarge && !w[1].IsOffsetTooLarge {
+		case "complex64", "complex128":
+			w, ok := a.words(2)
+			switch {
+			case !ok:
+				return "", false
+			case !w[0].known() || !w[1].known():
+				return a.raw(name), true
+			case t.Name == "complex64":
 				v := complex(math.Float32frombits(uint32(w[0].Value&math.MaxUint32)), math.Float32frombits(uint32(w[1].Value&math.MaxUint32)))
 				return name + strconv.FormatComplex(complex128(v), 'g', -1, 64), true
-			}
-			return "", false
-		case "complex128":
-			if w, ok := a.words(2); ok && !w[0].IsOffsetTooLarge && !w[1].IsOffsetTooLarge {
+			default:
 				v := complex(math.Float64frombits(w[0].Value), math.Float64frombits(w[1].Value))
 				return name + strconv.FormatComplex(v, 'g', -1, 128), true
 			}
-			return "", false
 		}
 		if a.IsAggregate {
 			return "", false
 		}
 		s, ok := decodeWord(t.Name, a.Value)
-		if a.IsOffsetTooLarge {
-			s = "_"
+		if !a.known() {
+			s = a.wordName()
 		}
 		if !ok || name == t.Name {
 			return s, ok
