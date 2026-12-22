@@ -17,6 +17,7 @@ readonly recordings=(
   linux_amd64_race/race
   linux_amd64_race/race_main
   linux_amd64_race/race_unnamed_struct
+  linux_amd64_trimpath/stdlib_and_module
 )
 
 usage() {
@@ -42,6 +43,13 @@ set_flavor() {
     # The race detector exits with 66 after a report: at once with
     # halt_on_error=1, else when the program exits with 0.
     want_status=66
+    ;;
+  trimpath)
+    # A source path starts with the import path of its package instead of a
+    # local directory, with "@<version>" after the module path of a module of
+    # the module cache.
+    build_flags=(-gcflags='-N -l' -trimpath)
+    want_status=2
     ;;
   *)
     echo "Unknown flavor of $1." >&2

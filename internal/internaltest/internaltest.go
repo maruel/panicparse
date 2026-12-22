@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -52,6 +53,15 @@ func PanicRaceOutputs() (map[string][]byte, error) {
 		return nil, err
 	}
 	return clone(o), nil
+}
+
+// PanicTrimpathOutputs returns the output of every subcommand of panic that
+// capture.sh records in the trimpath flavor, keyed by subcommand. panic is
+// built with inlining disabled and -trimpath.
+//
+// The function panics if any internal error occurs.
+func PanicTrimpathOutputs() map[string][]byte {
+	return clone(panicTrimpathOutputs())
 }
 
 // NeedsRace reports whether the subcommand cmd of panic needs the race
@@ -91,15 +101,13 @@ func Recordings() iter.Seq2[string, string] {
 }
 
 // Compile compiles the package in into the executable exe from directory cwd,
-// with optimization and inlining disabled.
-func Compile(in, exe, cwd string, race bool) error {
+// with optimization and inlining disabled and the go build flags flags, e.g.
+// "-race".
+func Compile(in, exe, cwd string, flags ...string) error {
 	// Disable optimization (-N) and inlining (-l) otherwise the inlining varies
 	// between local execution and remote execution. This can be observed as
 	// Elided being true without any argument.
-	args := []string{"build", "-o", exe, "-gcflags", "-N -l"}
-	if race {
-		args = append(args, "-race")
-	}
+	args := append([]string{"build", "-o", exe, "-gcflags", "-N -l"}, flags...)
 	// The helper API has no caller context and waits for compilation.
 	c := exec.Command("go", append(args, in)...) //nolint:noctx // Synchronous fixture helper.
 	c.Dir = cwd
@@ -124,27 +132,49 @@ var (
 	panicOutputs = sync.OnceValue(func() map[string][]byte {
 		p := mustBuild("panic")
 		defer mustRemove(p)
-		return runPanic(p, false)
+		return runPanic(p, panicCommands(p, false))
 	})
 
 	panicRaceOutputs = sync.OnceValues(func() (map[string][]byte, error) {
-		p, err := build("panic", true)
+		p, err := build("panic", "-race")
 		if err != nil {
 			return nil, err
 		}
 		defer mustRemove(p)
-		return runPanic(p, true), nil
+		return runPanic(p, panicCommands(p, true)), nil
+	})
+
+	panicTrimpathOutputs = sync.OnceValue(func() map[string][]byte {
+		// The recordings of every platform, <goos>_<goarch>_trimpath.
+		var cmds []string
+		for dir, scenario := range Recordings() {
+			if strings.HasSuffix(dir, "_trimpath") && !slices.Contains(cmds, scenario) {
+				cmds = append(cmds, scenario)
+			}
+		}
+		p := mustBuild("panic", "-trimpath")
+		defer mustRemove(p)
+		return runPanic(p, cmds)
 	})
 )
 
-// runPanic runs each subcommand of the panic executable p that needs the race
-// detector when race is set, or each other one, and returns their outputs.
-func runPanic(p string, race bool) map[string][]byte {
-	out := map[string][]byte{}
+// panicCommands returns the subcommands of the panic executable p that need
+// the race detector when race is set, or the other ones.
+func panicCommands(p string, race bool) []string {
+	var cmds []string
 	for cmd := range strings.SplitSeq(strings.TrimSpace(string(execRun(p, "dump_commands"))), "\n") {
-		if NeedsRace(cmd) != race {
-			continue
+		if NeedsRace(cmd) == race {
+			cmds = append(cmds, cmd)
 		}
+	}
+	return cmds
+}
+
+// runPanic runs the subcommands cmds of the panic executable p and returns
+// their outputs.
+func runPanic(p string, cmds []string) map[string][]byte {
+	out := make(map[string][]byte, len(cmds))
+	for _, cmd := range cmds {
 		if out[cmd] = execRun(p, cmd); len(out[cmd]) == 0 {
 			panic("no output for " + cmd)
 		}
@@ -161,9 +191,10 @@ func clone(m map[string][]byte) map[string][]byte {
 	return out
 }
 
-// build builds the command tool to a temporary file and returns the path to
-// it, or the compile error. It panics on any other error.
-func build(tool string, race bool) (string, error) {
+// build builds the command tool with the go build flags to a temporary
+// file and returns the path to it, or the compile error. It panics on any other
+// error.
+func build(tool string, flags ...string) (string, error) {
 	s := "panicparse*"
 	if runtime.GOOS == "windows" {
 		s = "panicparse*.exe"
@@ -176,16 +207,16 @@ func build(tool string, race bool) (string, error) {
 	if err = f.Close(); err != nil {
 		panic(err)
 	}
-	if err = Compile("github.com/maruel/panicparse/v2/cmd/"+tool, p, "", race); err != nil {
+	if err = Compile("github.com/maruel/panicparse/v2/cmd/"+tool, p, "", flags...); err != nil {
 		_ = os.Remove(p)
 		return "", err
 	}
 	return p, nil
 }
 
-// mustBuild builds the command tool without the race detector.
-func mustBuild(tool string) string {
-	p, err := build(tool, false)
+// mustBuild is build that panics on a compile error.
+func mustBuild(tool string, flags ...string) string {
+	p, err := build(tool, flags...)
 	if err != nil {
 		panic(err)
 	}

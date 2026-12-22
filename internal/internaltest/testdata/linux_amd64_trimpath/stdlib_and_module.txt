@@ -1,0 +1,13 @@
+GOTRACEBACK=all
+panic: runtime error: invalid memory address or nil pointer dereference
+[signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x4d1178]
+
+goroutine 1 [running]:
+github.com/mattn/go-colorable.(*NonColorable).Write(0x600050, {0x620608, 0x1, 0x1})
+	github.com/mattn/go-colorable@v0.1.16/noncolorable.go:23 +0x198
+bytes.(*Reader).WriteTo(0x600500, {0x5f17a8?, 0x600050?})
+	bytes/reader.go:143 +0x69
+main.init.func20()
+	github.com/maruel/panicparse/v2/cmd/panic/main.go:1143 +0x6f
+main.main()
+	github.com/maruel/panicparse/v2/cmd/panic/main.go:81 +0x7c2

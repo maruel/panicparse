@@ -6,7 +6,7 @@ github.com/maruel/panicparse/v2/cmd/panic/internal.fail()
 	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:68 +0x25
 github.com/maruel/panicparse/v2/cmd/panic/internal.staleWords({0x3ff0000000000000, 0x0?}, {0x0?, 0xc0800000}, {{0x0?, 0x0?}, 0x0?, {0x0?, 0x0?}})
 	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:62 +0x1b
-github.com/maruel/panicparse/v2/cmd/panic/internal.StaleWords({0x4da0f6?, 0x4}, 0x0?, {0x6204ac?, 0x1, 0x0?}, {0x5dd7f8, 0x4e5ee0?})
+github.com/maruel/panicparse/v2/cmd/panic/internal.StaleWords({0x4db0f6?, 0x4}, 0x0?, {0x62266c?, 0x1, 0x0?}, {0x5df740, 0x4e6f60?})
 	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:47 +0x65
 created by main.init.func2 in goroutine 1
-	/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:915 +0x19c
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:926 +0x19c

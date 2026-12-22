@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -3823,7 +3824,7 @@ func TestScanSnapshot(t *testing.T) {
 							"main.main",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							77,
+							79,
 						),
 					},
 				},
@@ -3851,19 +3852,19 @@ func TestScanSnapshot(t *testing.T) {
 							"main.panicint",
 							Args{Values: []Arg{{Value: 42}}},
 							pathJoin(ppDir, "main.go"),
-							96,
+							98,
 						),
 						newCallLocal(
 							"main.init.func11",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							1036,
+							1047,
 						),
 						newCallLocal(
 							"main.main",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							79,
+							81,
 						),
 					},
 				},
@@ -4100,24 +4101,6 @@ func TestScanSnapshot(t *testing.T) {
 				},
 				"\n<span class=\"tooltip\">SrcPath: log/x/errors/errors.go<br>Func: log/x/errors.Call\n<br>Location: LocationUnknown\n</span>\nerrors.go:7\n",
 			},
-			{
-				// go1.27.5 and go1.24.0 with go build -trimpath.
-				"Module",
-				"goroutine 1 [running]:\n" +
-					"main.main()\n" +
-					"\texample.com/probe/autogen/main.go:14 +0x1c\n",
-				[]Call{
-					{
-						Func:          newFunc("main.main"),
-						RemoteSrcPath: "example.com/probe/autogen/main.go",
-						Line:          14,
-						SrcName:       "main.go",
-						DirSrc:        "autogen/main.go",
-						ImportPath:    "main",
-					},
-				},
-				"\n<span class=\"tooltip\">SrcPath: example.com/probe/autogen/main.go<br>Func: main.main\n<br>Location: LocationUnknown\n</span>\nmain.go:14\n",
-			},
 		}
 		for _, line := range data {
 			t.Run(line.name, func(t *testing.T) {
@@ -4168,8 +4151,8 @@ func TestScanSnapshot(t *testing.T) {
 			t.Fatalf("(-want +got):\n%s", diff)
 		}
 	})
-	// A -trimpath build prints the standard library and the module cache without
-	// root.
+	// A -trimpath build prints the path of a module, which the module cache
+	// escapes when it holds upper case letters.
 	t.Run("Trimpath", func(t *testing.T) {
 		t.Parallel()
 		root, err := filepath.EvalSymlinks(t.TempDir())
@@ -4178,19 +4161,14 @@ func TestScanSnapshot(t *testing.T) {
 		}
 		root = filepath.ToSlash(root)
 		createTree(t, root, map[string]string{
-			"go/src/runtime/time.go":                                 "package runtime",
 			"gopath/pkg/mod/github.com/!acme/!upper@v1.2.3/upper.go": "package upper",
 		})
 		// From a go1.27.5 capture with go build -trimpath; go1.24.0 prints the same
-		// paths.
+		// path.
 		in := "goroutine 18 [select (no cases)]:\n" +
 			"github.com/Acme/Upper.Call(0x0?)\n" +
-			"\tgithub.com/Acme/Upper@v1.2.3/upper.go:7 +0x12\n\n" +
-			"goroutine 26 [sleep]:\n" +
-			"time.Sleep(0x34630b8a000)\n" +
-			"\truntime/time.go:368 +0x165\n"
+			"\tgithub.com/Acme/Upper@v1.2.3/upper.go:7 +0x12\n"
 		opts := DefaultOpts()
-		opts.LocalGOROOT = pathJoin(root, "go")
 		opts.LocalGOPATHs = []string{pathJoin(root, "gopath")}
 		opts.AnalyzeSources = false
 		opts.GuessPaths = false
@@ -4199,28 +4177,15 @@ func TestScanSnapshot(t *testing.T) {
 		if !s.guessPaths() {
 			t.Error("expected local paths")
 		}
-		got := make([][]string, 0, len(s.Goroutines))
-		for _, g := range s.Goroutines {
-			c := &g.Stack.Calls[0]
-			got = append(got, []string{c.Location.String(), c.RelSrcPath, c.LocalSrcPath, c.ImportPath, string(c.srcURL()), string(c.pkgURL())})
-		}
-		want := [][]string{
-			{
-				"GoPkg",
-				"github.com/!acme/!upper@v1.2.3/upper.go",
-				pathJoin(root, "gopath/pkg/mod/github.com/!acme/!upper@v1.2.3/upper.go"),
-				"github.com/!acme/!upper@v1.2.3",
-				"https://github.com/Acme/Upper/blob/v1.2.3/upper.go#L7",
-				"https://pkg.go.dev/github.com/Acme/Upper@v1.2.3#Call",
-			},
-			{
-				"Stdlib",
-				"runtime/time.go",
-				pathJoin(root, "go/src/runtime/time.go"),
-				"runtime",
-				"https://github.com/golang/go/blob/" + url.QueryEscape(runtime.Version()) + "/src/runtime/time.go#L368",
-				"https://pkg.go.dev/time#Sleep",
-			},
+		c := &s.Goroutines[0].Stack.Calls[0]
+		got := []string{c.Location.String(), c.RelSrcPath, c.LocalSrcPath, c.ImportPath, string(c.srcURL()), string(c.pkgURL())}
+		want := []string{
+			"GoPkg",
+			"github.com/!acme/!upper@v1.2.3/upper.go",
+			pathJoin(root, "gopath/pkg/mod/github.com/!acme/!upper@v1.2.3/upper.go"),
+			"github.com/!acme/!upper@v1.2.3",
+			"https://github.com/Acme/Upper/blob/v1.2.3/upper.go#L7",
+			"https://pkg.go.dev/github.com/Acme/Upper@v1.2.3#Call",
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Fatalf("(-want +got):\n%s", diff)
@@ -4594,12 +4559,14 @@ func TestScanSnapshot(t *testing.T) {
 			"race":                testPanicRace,
 			"race_main":           testPanicRaceMain,
 			"race_unnamed_struct": testPanicRaceUnnamedStruct,
+			"stdlib_and_module":   testPanicStdlibAndModule,
 			"str":                 testPanicStr,
 			"unnamed_struct":      testPanicUnnamedStruct,
 			"utf8":                testPanicUTF8,
 		}
-		// check parses data, the output of mode cmd.
-		check := func(t *testing.T, cmd string, data []byte) {
+		// check parses data, the output of mode cmd, which prints the directory
+		// of cmd/panic as dir: ppDir, or panicImportPath with -trimpath.
+		check := func(t *testing.T, cmd string, data []byte, dir string) {
 			prefix := bytes.Buffer{}
 			r := bytes.NewReader(data)
 			s, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
@@ -4609,14 +4576,15 @@ func TestScanSnapshot(t *testing.T) {
 			if s == nil {
 				t.Fatal("context is nil")
 			}
-			// A method wrapper of an unnamed struct has no source file.
-			if got, found := s.guessPaths(), cmd != "race_unnamed_struct" && cmd != "unnamed_struct"; got != found {
+			// A method wrapper of an unnamed struct has no source file. A -trimpath
+			// build prints the files of the main module without local directory.
+			if got, found := s.guessPaths(), dir == ppDir && cmd != "race_unnamed_struct" && cmd != "unnamed_struct"; got != found {
 				t.Fatalf("guessPaths() = %t, want %t", got, found)
 			}
 			// The text after the snapshot.
 			suffix = append(suffix, data[len(data)-r.Len():]...)
 			if f := custom[cmd]; f != nil {
-				f(t, s, &prefix, suffix, ppDir)
+				f(t, s, &prefix, suffix, dir)
 				return
 			}
 			compareString(t, "", string(suffix))
@@ -4646,6 +4614,11 @@ func TestScanSnapshot(t *testing.T) {
 					t.Fatalf("untested mode %q", n)
 				}
 			}
+			out, err := exec.CommandContext(t.Context(), "go", "env", "GOMODCACHE").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			modCache := strings.ReplaceAll(strings.TrimSpace(string(out)), "\\", "/")
 			for cmd, data := range cmds {
 				t.Run(cmd, func(t *testing.T) {
 					t.Parallel()
@@ -4655,7 +4628,18 @@ func TestScanSnapshot(t *testing.T) {
 					if cmd == "args_stale" && runtime.GOARCH != "amd64" {
 						t.Skip("stale words differ on " + runtime.GOARCH)
 					}
-					check(t, cmd, data)
+					// Path guessing looks for the module cache in the first GOPATH, where
+					// the go command places it by default.
+					if cmd == "stdlib_and_module" && modCache != pathJoin(gopath, "pkg/mod") {
+						t.Skip("the module cache is not in the first GOPATH: " + modCache)
+					}
+					check(t, cmd, data, ppDir)
+				})
+			}
+			for cmd, data := range internaltest.PanicTrimpathOutputs() {
+				t.Run("trimpath/"+cmd, func(t *testing.T) {
+					t.Parallel()
+					check(t, cmd, data, panicImportPath)
 				})
 			}
 		})
@@ -4669,11 +4653,15 @@ func TestScanSnapshot(t *testing.T) {
 				}
 				t.Run(dir+"/"+scenario, func(t *testing.T) {
 					t.Parallel()
+					if strings.HasSuffix(dir, "_trimpath") {
+						check(t, scenario, internaltest.Recording(dir, scenario), panicImportPath)
+						return
+					}
 					// Replace the checkout path that capture.sh made generic with the
 					// local one, so that the recording parses as the output of a local
 					// run on the same sources.
 					data := bytes.ReplaceAll(internaltest.Recording(dir, scenario), []byte("/gopath/src/github.com/maruel/panicparse/"), []byte(panicParseDir+"/"))
-					check(t, scenario, data)
+					check(t, scenario, data, ppDir)
 				})
 			}
 		})
@@ -4800,7 +4788,7 @@ func TestGomoduleComplex(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	if err = internaltest.Compile("./cmd", exe, filepath.Join(root, "pkg1"), false); err != nil {
+	if err = internaltest.Compile("./cmd", exe, filepath.Join(root, "pkg1")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -8036,9 +8024,9 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []by
 							Elided: true,
 						},
 						pathJoin(ppDir, "main.go"),
-						112),
-					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 903),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
+						114),
+					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 914),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 81),
 				},
 			},
 			ID:    1,
@@ -8060,7 +8048,7 @@ func testPanicArgsStale(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byt
 		{
 			State: "running",
 			CreatedBy: Stack{
-				Calls: []Call{newCallLocal("main.init.func2", Args{}, pathJoin(ppDir, "main.go"), 915)},
+				Calls: []Call{newCallLocal("main.init.func2", Args{}, pathJoin(ppDir, "main.go"), 926)},
 			},
 			Stack: Stack{
 				Calls: []Call{
@@ -8123,21 +8111,21 @@ func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, suf
 	root := Ancestor{
 		Stack: Stack{
 			Calls: []Call{
-				newCallLocal("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 303),
-				newCallLocal("main.panicGoroutineAncestors", Args{Elided: true}, mainGo, 295),
-				newCallLocal("main.main", Args{Elided: true}, mainGo, 80),
+				newCallLocal("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 314),
+				newCallLocal("main.panicGoroutineAncestors", Args{Elided: true}, mainGo, 306),
+				newCallLocal("main.main", Args{Elided: true}, mainGo, 82),
 			},
 		},
 	}
 	parent := Ancestor{
 		Stack: Stack{
 			Calls: []Call{
-				newCallLocal("main.spawnSleepers", Args{Elided: true}, mainGo, 317),
-				newCallLocal("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 305),
+				newCallLocal("main.spawnSleepers", Args{Elided: true}, mainGo, 328),
+				newCallLocal("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 316),
 			},
 		},
 		CreatedBy: Stack{
-			Calls: []Call{newCallLocal("main.panicGoroutineCreators", Args{}, mainGo, 303)},
+			Calls: []Call{newCallLocal("main.panicGoroutineCreators", Args{}, mainGo, 314)},
 		},
 	}
 	var parents, creators []int
@@ -8289,8 +8277,8 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []by
 						Args{},
 						pathJoin(ppDir, "internal", "incorrect", "correct.go"),
 						11),
-					newCallLocal("main.init.func13", Args{}, pathJoin(ppDir, "main.go"), 1051),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
+					newCallLocal("main.init.func13", Args{}, pathJoin(ppDir, "main.go"), 1062),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 81),
 				},
 			},
 			ID:    1,
@@ -8317,13 +8305,13 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						205,
+						207,
 					),
 					newCallLocal(
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						79,
+						81,
 					),
 				},
 			},
@@ -8333,12 +8321,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 						"main.panicDoRaceRead",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						167),
+						169),
 					newCallLocal(
 						"main.panicRace.func2",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						207),
+						209),
 				},
 			},
 			RaceAddr: pointer,
@@ -8353,13 +8341,13 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						200,
+						202,
 					),
 					newCallLocal(
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						79,
+						81,
 					),
 				},
 			},
@@ -8369,12 +8357,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 						"main.panicDoRaceWrite",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						163),
+						165),
 					newCallLocal(
 						"main.panicRace.func1",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						201),
+						203),
 				},
 			},
 			RaceWrite: true,
@@ -8406,18 +8394,18 @@ func testPanicRaceMain(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte
 	compareString(t, "", prefix.String())
 	compareString(t, "Found 2 data race(s)\n", string(suffix))
 	mainGo := pathJoin(ppDir, "main.go")
-	main := newCallLocal("main.main", Args{}, mainGo, 79)
+	main := newCallLocal("main.main", Args{}, mainGo, 81)
 	want := [][]*Goroutine{
 		{
 			{
 				State: "running",
 				CreatedBy: Stack{
-					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 223), main},
+					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 225), main},
 				},
 				Stack: Stack{
 					Calls: []Call{
-						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 167),
-						newCallLocal("main.panicRaceMain.func1", Args{}, mainGo, 225),
+						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 169),
+						newCallLocal("main.panicRaceMain.func1", Args{}, mainGo, 227),
 					},
 				},
 				RaceAddr: pointer,
@@ -8426,8 +8414,8 @@ func testPanicRaceMain(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte
 			{
 				Stack: Stack{
 					Calls: []Call{
-						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 163),
-						newCallLocal("main.panicRaceMain", Args{}, mainGo, 228),
+						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 165),
+						newCallLocal("main.panicRaceMain", Args{}, mainGo, 230),
 						main,
 					},
 				},
@@ -8440,8 +8428,8 @@ func testPanicRaceMain(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte
 			{
 				Stack: Stack{
 					Calls: []Call{
-						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 167),
-						newCallLocal("main.panicRaceMain", Args{}, mainGo, 239),
+						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 169),
+						newCallLocal("main.panicRaceMain", Args{}, mainGo, 241),
 						main,
 					},
 				},
@@ -8452,12 +8440,12 @@ func testPanicRaceMain(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte
 			{
 				State: "running",
 				CreatedBy: Stack{
-					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 233), main},
+					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 235), main},
 				},
 				Stack: Stack{
 					Calls: []Call{
-						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 163),
-						newCallLocal("main.panicRaceMain.func2", Args{}, mainGo, 234),
+						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 165),
+						newCallLocal("main.panicRaceMain.func2", Args{}, mainGo, 236),
 					},
 				},
 				RaceWrite: true,
@@ -8482,7 +8470,7 @@ func testPanicRaceUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suff
 	compareString(t, "GOTRACEBACK=all\n", b.String())
 	compareString(t, "", string(suffix))
 	mainGo := pathJoin(ppDir, "main.go")
-	main := newCallLocal("main.main", Args{}, mainGo, 79)
+	main := newCallLocal("main.main", Args{}, mainGo, 81)
 	// newCall parses the name with the code under test, so it is spelled out.
 	gen := newCallLocal(`github.com/maruel/panicparse/v2/cmd/panic/internal.Gen[go.shape.struct { X int "fmt:\"%02d\"" }]`, Args{}, pathJoin(ppDir, "internal", "internal.go"), 30)
 	gen.Func = Func{
@@ -8495,15 +8483,15 @@ func testPanicRaceUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suff
 	m := newCallLocal("github.com/maruel/panicparse/v2/cmd/panic/internal.(*T).M", Args{}, pathJoin(ppDir, "internal", "internal.go"), 20)
 	wrapper := newCall(unnamedStructM.Complete, Args{}, "<autogenerated>", 1)
 	wrapper.Func = unnamedStructM
-	callM := newCallLocal("main.callM", Args{}, mainGo, 255)
+	callM := newCallLocal("main.callM", Args{}, mainGo, 257)
 	want := []*Goroutine{
 		{
 			State: "running",
 			CreatedBy: Stack{
-				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 277), main},
+				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 288), main},
 			},
 			Stack: Stack{
-				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func2", Args{}, mainGo, 279)},
+				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func2", Args{}, mainGo, 290)},
 			},
 			RaceAddr: pointer,
 			ID:       1,
@@ -8512,10 +8500,10 @@ func testPanicRaceUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suff
 		{
 			State: "running",
 			CreatedBy: Stack{
-				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 272), main},
+				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 283), main},
 			},
 			Stack: Stack{
-				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func1", Args{}, mainGo, 273)},
+				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func1", Args{}, mainGo, 284)},
 			},
 			RaceWrite: true,
 			RaceAddr:  pointer,
@@ -8528,6 +8516,67 @@ func testPanicRaceUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suff
 		g.RaceAddr = pointer
 	}
 	compareGoroutines(t, want, s.Goroutines)
+}
+
+// panicImportPath is the directory of cmd/panic that a -trimpath build prints.
+const panicImportPath = "github.com/maruel/panicparse/v2/cmd/panic"
+
+// testPanicStdlibAndModule checks the location and the links of a frame of
+// the module cache, of the standard library and of the main module. A
+// -trimpath build prints the same frames with source paths that start with the
+// import path instead of a local directory. Such a path names the file of the
+// standard library in the local GOROOT, and the file of a module when the
+// module cache of the first GOPATH holds it, where the go command places it by
+// default. A file of the main module has no local path.
+func testPanicStdlibAndModule(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
+	if !reNilDerefPrefix.MatchString(b.String()) {
+		t.Fatalf("output: %q", b.String())
+	}
+	const modFile = "github.com/mattn/go-colorable@v0.1.16/noncolorable.go"
+	const stdFile = "bytes/reader.go"
+	modLocal := pathJoin(gopath, "pkg/mod", modFile)
+	stdLocal := pathJoin(goroot, "src", stdFile)
+	mainGo := pathJoin(ppDir, "main.go")
+	modRemote, stdRemote := modFile, stdFile
+	// Location, RelSrcPath, LocalSrcPath, ImportPath and the links of main.go.
+	mainLoc := []string{"LocationUnknown", "", "", "main", "", ""}
+	if ppDir != panicImportPath {
+		modRemote, stdRemote = modLocal, stdLocal
+		mainLoc = []string{"GoMod", "cmd/panic/main.go", mainGo, panicImportPath, "file:///" + strings.TrimPrefix(mainGo, "/"), "https://pkg.go.dev/" + panicImportPath}
+	} else if !isFile(modLocal) {
+		modLocal = ""
+	}
+	want := [][]string{
+		{
+			"github.com/mattn/go-colorable.(*NonColorable).Write", modRemote, "23",
+			"GoPkg", modFile, modLocal, "github.com/mattn/go-colorable@v0.1.16",
+			"https://github.com/mattn/go-colorable/blob/v0.1.16/noncolorable.go#L23",
+			"https://pkg.go.dev/github.com/mattn/go-colorable@v0.1.16#NonColorable.Write",
+		},
+		{
+			"bytes.(*Reader).WriteTo", stdRemote, "143",
+			"Stdlib", stdFile, stdLocal, "bytes",
+			"https://github.com/golang/go/blob/" + url.QueryEscape(runtime.Version()) + "/src/bytes/reader.go#L143",
+			"https://pkg.go.dev/bytes#Reader.WriteTo",
+		},
+		append([]string{"main.init.func20", mainGo, "1143"}, mainLoc...),
+		append([]string{"main.main", mainGo, "81"}, mainLoc...),
+	}
+	var got [][]string
+	for _, g := range s.Goroutines {
+		for i := range g.Stack.Calls {
+			c := &g.Stack.Calls[i]
+			got = append(got, []string{
+				c.Func.Complete, c.RemoteSrcPath, strconv.Itoa(c.Line),
+				c.Location.String(), c.RelSrcPath, c.LocalSrcPath, c.ImportPath,
+				string(c.srcURL()), string(c.pkgURL()),
+			})
+		}
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("calls (-want +got):\n%s", diff)
+	}
 }
 
 func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
@@ -8549,9 +8598,9 @@ func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppD
 							Values: []Arg{{IsPtr: true}, {Value: 4}},
 						}}}},
 						pathJoin(ppDir, "main.go"),
-						104),
-					newCallLocal("main.init.func21", Args{}, pathJoin(ppDir, "main.go"), 1143),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
+						106),
+					newCallLocal("main.init.func22", Args{}, pathJoin(ppDir, "main.go"), 1162),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 81),
 				},
 			},
 			ID:    1,
@@ -8564,7 +8613,7 @@ func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppD
 func testPanicUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
 	compareString(t, "", string(suffix))
 	// The signal line depends on the platform.
-	if !reUnnamedStructPrefix.MatchString(b.String()) {
+	if !reNilDerefPrefix.MatchString(b.String()) {
 		t.Fatalf("output: %q", b.String())
 	}
 	mainGo := pathJoin(ppDir, "main.go")
@@ -8581,9 +8630,9 @@ func testPanicUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix [
 						"main.callM",
 						Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {}}}}}},
 						mainGo,
-						255),
-					newCallLocal("main.init.func22", Args{}, mainGo, 1151),
-					newCallLocal("main.main", Args{}, mainGo, 79),
+						257),
+					newCallLocal("main.init.func23", Args{}, mainGo, 1170),
+					newCallLocal("main.main", Args{}, mainGo, 81),
 				},
 			},
 			ID:    1,
@@ -8622,8 +8671,8 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 						// methods on Call in this situation.
 						pathJoin(ppDir, "internal", "utf8", "utf8.go"),
 						17),
-					newCallLocal("main.init.func23", Args{}, pathJoin(ppDir, "main.go"), 1159),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
+					newCallLocal("main.init.func24", Args{}, pathJoin(ppDir, "main.go"), 1178),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 81),
 				},
 			},
 			ID:    1,
@@ -8633,9 +8682,9 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, pp
 	compareGoroutinesAnyPtr(t, want, s.Goroutines)
 }
 
-// reUnnamedStructPrefix matches the text before the goroutines of the
-// unnamed_struct scenario of cmd/panic.
-var reUnnamedStructPrefix = regexp.MustCompile(`^GOTRACEBACK=all\npanic: runtime error: invalid memory address or nil pointer dereference\n\[signal [^\n]*\]\n\n$`)
+// reNilDerefPrefix matches the text before the goroutines of a nil pointer
+// dereference of cmd/panic.
+var reNilDerefPrefix = regexp.MustCompile(`^GOTRACEBACK=all\npanic: runtime error: invalid memory address or nil pointer dereference\n\[signal [^\n]*\]\n\n$`)
 
 // unnamedStructM is the method M of the unnamed struct of cmd/panic, a wrapper
 // that the compiler generates. It is spelled out since newCall parses the name

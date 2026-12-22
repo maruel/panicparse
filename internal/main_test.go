@@ -146,7 +146,7 @@ func TestProcess(t *testing.T) {
 			palette: testPalette,
 			simil:   stack.AnyPointer,
 			path:    basePath,
-			want:    "GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain Fmain.go:77 GmainR()A\n\n",
+			want:    "GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain Fmain.go:79 GmainR()A\n\n",
 		},
 		{
 			name:    "FullPath",
@@ -155,7 +155,7 @@ func TestProcess(t *testing.T) {
 			simil:   stack.AnyValue,
 			path:    fullPath,
 			// "/" is used even on Windows.
-			want: fmt.Sprintf("GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain F%s:77 GmainR()A\n\n", strings.ReplaceAll(filepath.Join(filepath.Dir(d), "cmd", "panic", "main.go"), "\\", "/")),
+			want: fmt.Sprintf("GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain F%s:79 GmainR()A\n\n", strings.ReplaceAll(filepath.Join(filepath.Dir(d), "cmd", "panic", "main.go"), "\\", "/")),
 		},
 		{
 			name:    "NoColor",
@@ -163,7 +163,7 @@ func TestProcess(t *testing.T) {
 			palette: &Palette{},
 			simil:   stack.AnyValue,
 			path:    basePath,
-			want:    "GOTRACEBACK=all\npanic: simple\n\n1: running\n    main main.go:77 main()\n\n",
+			want:    "GOTRACEBACK=all\npanic: simple\n\n1: running\n    main main.go:79 main()\n\n",
 		},
 		{
 			name:    "Match",
@@ -181,7 +181,7 @@ func TestProcess(t *testing.T) {
 			simil:   stack.AnyValue,
 			path:    basePath,
 			filter:  regexp.MustCompile(`notpresent`),
-			want:    "GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain Fmain.go:77 GmainR()A\n\n",
+			want:    "GOTRACEBACK=all\npanic: simple\n\nC1: runningA\n    Emain Fmain.go:79 GmainR()A\n\n",
 		},
 		{
 			name:    "Ancestors",
@@ -214,14 +214,14 @@ func TestProcess(t *testing.T) {
 				"GOTRACEBACK=all\n" +
 				"panic: simple\n\n" +
 				"1: running\n" +
-				"    main main.go:77 main()\n\n" +
+				"    main main.go:79 main()\n\n" +
 				"Ye\n" +
 				"GOTRACEBACK=all\n" +
 				"panic: 42\n\n" +
 				"1: running\n" +
-				"    main main.go:96   panicint(0x2a)\n" +
-				"    main main.go:1036 init.func11()\n" +
-				"    main main.go:79   main()\n\n" +
+				"    main main.go:98   panicint(0x2a)\n" +
+				"    main main.go:1047 init.func11()\n" +
+				"    main main.go:81   main()\n\n" +
 				"Yo\n",
 		},
 		{

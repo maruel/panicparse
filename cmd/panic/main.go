@@ -28,6 +28,7 @@ package main
 // below. That's it!
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ import (
 	"github.com/maruel/panicparse/v2/cmd/panic/internal"
 	correct "github.com/maruel/panicparse/v2/cmd/panic/internal/incorrect"
 	ùtf8 "github.com/maruel/panicparse/v2/cmd/panic/internal/utf8" //nolint:asciicheck // The fixture tests non-ASCII identifiers.
+	"github.com/mattn/go-colorable"
 )
 
 func main() {
@@ -258,6 +260,15 @@ func callM(i interface{ M() }) {
 // staleBytes backs the slice of "args_stale", at an address that does not
 // change between runs.
 var staleBytes [2]byte
+
+// moduleReader reads moduleBytes into moduleWriter for "stdlib_and_module",
+// all at addresses that do not change between runs. moduleWriter has no
+// output, so its Write method dereferences a nil interface.
+var (
+	moduleBytes  [1]byte
+	moduleReader bytes.Reader
+	moduleWriter colorable.NonColorable
+)
 
 // panicRaceUnnamedStruct races in the method of an unnamed struct that embeds
 // internal.T, as panicRace does.
@@ -1122,6 +1133,14 @@ var types = map[string]struct {
 			strings.FieldsFunc("a", func(rune) bool {
 				panic("allo")
 			})
+		},
+	},
+
+	"stdlib_and_module": {
+		"nil pointer dereference in a module of the module cache called by stdlib",
+		func() {
+			moduleReader.Reset(moduleBytes[:])
+			_, _ = moduleReader.WriteTo(&moduleWriter)
 		},
 	},
 
