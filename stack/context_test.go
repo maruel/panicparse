@@ -70,6 +70,19 @@ func TestScanSnapshot(t *testing.T) {
 			"\t/gopath/src/probe/main.go:26 +0x325",
 			"",
 		}
+		// mainAt returns goroutine 1 running main.main at line.
+		mainAt := func(line int) []*Goroutine {
+			return []*Goroutine{
+				{
+					State: "running",
+					Stack: Stack{
+						Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", line)},
+					},
+					ID:    1,
+					First: true,
+				},
+			}
+		}
 		reflectWant := []*Goroutine{
 			{
 				State: "running",
@@ -1888,6 +1901,218 @@ func TestScanSnapshot(t *testing.T) {
 					},
 				},
 
+				// Captured from go1.27.5 on linux/amd64 with GOTRACEBACK=crash,
+				// GODEBUG=asyncpreemptoff=1 and SIGQUIT, frames, registers and threads
+				// removed: the first thread prints goroutine 6, in a system call, with
+				// its stack and goroutine 17, running on another thread, without; the
+				// thread of each prints it again, which replaces it.
+				{
+					name: "RelayedGoroutines",
+					in: []string{
+						"SIGQUIT: quit",
+						"PC=0x40d9ec m=0 sigcode=0",
+						"",
+						"goroutine 7 gp=0x17d297f9d860 m=0 mp=0x59c780 [syscall]:",
+						"main.main.gowrap1()",
+						"\t/gopath/src/probe/main.go:58 +0x17 fp=0x17d297ff4fe0 sp=0x17d297ff4fc8 pc=0x4affd7",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:58 +0x10b",
+						"",
+						"goroutine 6 gp=0x17d297f9d680 m=2 mp=0x17d297ff6808 [syscall]:",
+						"main.main.gowrap1()",
+						"\t/gopath/src/probe/main.go:58 +0x17 fp=0x17d297ff47e0 sp=0x17d297ff47c8 pc=0x4affd7",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:58 +0x10b",
+						"",
+						"goroutine 17 gp=0x17d298102000 m=3 mp=0x17d297ff7008 [running]:",
+						"\tgoroutine running on other thread; stack unavailable",
+						"created by main.start in goroutine 1",
+						"\t/gopath/src/probe/main.go:41 +0x2e",
+						"",
+						"rax    0x0",
+						"gs     0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x40d9ec m=2 sigcode=0",
+						"",
+						"goroutine 6 gp=0x17d297f9d680 m=2 mp=0x17d297ff6808 [syscall]:",
+						"main.main.gowrap1()",
+						"\t/gopath/src/probe/main.go:58 +0x17 fp=0x17d297ff47e0 sp=0x17d297ff47c8 pc=0x4affd7",
+						"created by main.main in goroutine 1",
+						"\t/gopath/src/probe/main.go:58 +0x10b",
+						"rax    0x0",
+						"gs     0x0",
+						"",
+						"-----",
+						"",
+						"SIGQUIT: quit",
+						"PC=0x4af7d0 m=3 sigcode=0",
+						"",
+						"goroutine 17 gp=0x17d298102000 m=3 mp=0x17d297ff7008 [running]:",
+						"main.start.gowrap1()",
+						"\t/gopath/src/probe/main.go:41 +0x1b fp=0x17d297fee7e0 sp=0x17d297fee7c0 pc=0x4afe3b",
+						"created by main.start in goroutine 1",
+						"\t/gopath/src/probe/main.go:41 +0x2e",
+						"rax    0x1",
+						"gs     0x0",
+						"",
+					},
+					prefix: "SIGQUIT: quit\nPC=0x40d9ec m=0 sigcode=0\n\n",
+					suffix: "rax    0x1\ngs     0x0\n",
+					eof:    true,
+					want: []*Goroutine{
+						{
+							State: "syscall",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 58)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 58)},
+							},
+							ID:        7,
+							CreatorID: 1,
+							First:     true,
+						},
+						{
+							State: "syscall",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 58)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 58)},
+							},
+							ID:        6,
+							CreatorID: 1,
+						},
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.start", Args{}, "/gopath/src/probe/main.go", 41)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.start.gowrap1", Args{}, "/gopath/src/probe/main.go", 41)},
+							},
+							ID:        17,
+							CreatorID: 1,
+						},
+					},
+				},
+
+				// Captured from go1.27.5, frames removed: a program prints its stack
+				// twice with a blank line after each. Both prints are kept.
+				{
+					name: "RepeatedGoroutine",
+					in: []string{
+						"goroutine 1 [running, locked to thread]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:6 +0xf",
+						"",
+						"goroutine 1 [running]:",
+						"main.main()",
+						"\t/gopath/src/probe/main.go:7 +0x14",
+						"",
+					},
+					eof: true,
+					want: []*Goroutine{
+						{
+							State:  "running",
+							Locked: true,
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 6)},
+							},
+							ID:    1,
+							First: true,
+						},
+						{
+							State: "running",
+							Stack: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 7)},
+							},
+							ID: 1,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 on linux/amd64 with GOTRACEBACK=crash and
+				// SIGQUIT, frames, registers and threads removed, then indented as
+				// another tool prints it: a line that the tool did not print ends the
+				// snapshot. The thread of goroutine 4 prints it after the frames of
+				// its system stack.
+				{
+					name: "IndentedCrashDump",
+					in: []string{
+						"  SIGQUIT: quit",
+						"  PC=0x439627 m=0 sigcode=0",
+						"  ",
+						"  goroutine 36 gp=0x31ddd9510780 m=0 mp=0x53f760 [running]:",
+						"  main.main.gowrap1()",
+						"  \t/gopath/src/probe/main.go:21 +0x3d fp=0x31ddd945cfe0 sp=0x31ddd945cfa8 pc=0x48341d",
+						"  created by main.main in goroutine 1",
+						"  \t/gopath/src/probe/main.go:21 +0x55",
+						"  ",
+						"  goroutine 4 gp=0x31ddd934cf00 m=4 mp=0x31ddd93e5008 [running]:",
+						"  \tgoroutine running on other thread; stack unavailable",
+						"  created by runtime.gcenable in goroutine 1",
+						"  \t/goroot/src/runtime/mgc.go:215 +0xa5",
+						"  ",
+						"  rax    0x5477c8",
+						"  gs     0x0",
+						"  ",
+						"  -----",
+						"  ",
+						"  SIGQUIT: quit",
+						"  PC=0x47dd81 m=4 sigcode=0",
+						"  ",
+						"  goroutine 0 gp=0x31ddd934d2c0 m=4 mp=0x31ddd93e5008 [idle]:",
+						"  runtime.systemstack(0x0)",
+						"  \t/goroot/src/runtime/asm_amd64.s:531 +0x4a fp=0x31ddd941bfd8 sp=0x31ddd941bfc8 pc=0x47a8ca",
+						"  goroutine 4 gp=0x31ddd934cf00 m=4 mp=0x31ddd93e5008 [running]:",
+						"  runtime.gcenable.gowrap2()",
+						"  \t/goroot/src/runtime/mgc.go:215 +0x17 fp=0x31ddd9495fe0 sp=0x31ddd9495fc8 pc=0x470797",
+						"  created by runtime.gcenable in goroutine 1",
+						"  \t/goroot/src/runtime/mgc.go:215 +0xa5",
+						"  rax    0xca",
+						"  gs     0x0",
+						"timeout: the monitored command dumped core",
+						"",
+					},
+					prefix: "  SIGQUIT: quit\n  PC=0x439627 m=0 sigcode=0\n  \n",
+					suffix: "  rax    0xca\n  gs     0x0\ntimeout: the monitored command dumped core\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 21)},
+							},
+							ID:        36,
+							CreatorID: 1,
+							First:     true,
+						},
+						{
+							State: "idle",
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.systemstack", Args{Values: []Arg{{}}}, "/goroot/src/runtime/asm_amd64.s", 531)},
+							},
+						},
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("runtime.gcenable", Args{}, "/goroot/src/runtime/mgc.go", 215)},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("runtime.gcenable.gowrap2", Args{}, "/goroot/src/runtime/mgc.go", 215)},
+							},
+							ID:        4,
+							CreatorID: 1,
+						},
+					},
+				},
+
 				// The snapshot ends before a register dump that no goroutine follows.
 				{
 					name: "RegistersNotFollowed",
@@ -2263,6 +2488,131 @@ func TestScanSnapshot(t *testing.T) {
 							First:     true,
 						},
 					},
+				},
+
+				// Captured from go1.27.5 with go test: a test prints its stack
+				// indented, then go test prints its own lines.
+				{
+					name: "IndentedCreatedThenText",
+					in: []string{
+						"  goroutine 6 [running]:",
+						"  example.com/x.TestStack(0x2a837210248)",
+						"  \t/gopath/src/x/x_test.go:17 +0x18",
+						"  created by testing.(*T).Run in goroutine 1",
+						"  \t/goroot/src/testing/testing.go:2260 +0x4d4",
+						"--- FAIL: TestStack (0.00s)",
+						"FAIL",
+						"",
+					},
+					suffix: "--- FAIL: TestStack (0.00s)\nFAIL\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("testing.(*T).Run", Args{}, "/goroot/src/testing/testing.go", 2260)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("example.com/x.TestStack", Args{Values: []Arg{ptr64(0x2a837210248, "")}}, "/gopath/src/x/x_test.go", 17),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with go run: a program prints its stack
+				// indented, then go run prints its own line.
+				{
+					name: "IndentedFrameThenText",
+					in: []string{
+						"  goroutine 1 [running]:",
+						"  main.main()",
+						"  \t/gopath/src/probe/main.go:34 +0x185",
+						"exit status 1",
+						"",
+					},
+					suffix: "exit status 1\n",
+					want:   mainAt(34),
+				},
+				// Then a blank line.
+				{
+					name: "IndentedBlankThenText",
+					in: []string{
+						"  goroutine 1 [running]:",
+						"  main.main()",
+						"  \t/gopath/src/probe/main.go:36 +0x105",
+						"",
+						"exit status 1",
+						"",
+					},
+					suffix: "exit status 1\n",
+					want:   mainAt(36),
+				},
+				// Then an indented line.
+				{
+					name: "IndentedTextThenText",
+					in: []string{
+						"  goroutine 1 [running]:",
+						"  main.main()",
+						"  \t/gopath/src/probe/main.go:31 +0x5b",
+						"  want: 42",
+						"exit status 1",
+						"",
+					},
+					suffix: "  want: 42\nexit status 1\n",
+					want:   mainAt(31),
+				},
+				// With GODEBUG=tracebackancestors=1, frames removed.
+				{
+					name: "IndentedAncestorElidedThenText",
+					in: []string{
+						"  goroutine 18 [running]:",
+						"  main.deep.func1()",
+						"  \t/gopath/src/probe/main.go:19 +0x13",
+						"  created by main.deep in goroutine 1",
+						"  \t/gopath/src/probe/main.go:18 +0x25",
+						"  [originating from goroutine 1]:",
+						"  main.deep(...)",
+						"  \t/gopath/src/probe/main.go:26 +0x3f",
+						"  ...additional frames elided...",
+						"exit status 1",
+						"",
+					},
+					suffix: "exit status 1\n",
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("main.deep", Args{}, "/gopath/src/probe/main.go", 18)},
+							},
+							Ancestors: []Ancestor{
+								{
+									Stack: Stack{
+										Calls:  []Call{newCall("main.deep", Args{Elided: true}, "/gopath/src/probe/main.go", 26)},
+										Elided: true,
+									},
+								},
+							},
+							Stack: Stack{
+								Calls: []Call{newCall("main.deep.func1", Args{}, "/gopath/src/probe/main.go", 19)},
+							},
+							ID:        18,
+							CreatorID: 1,
+							First:     true,
+						},
+					},
+				},
+
+				// A dump at another indentation is another snapshot.
+				{
+					name:   "IndentedAfterDump",
+					in:     append(slices.Clone(reflectPanic), "  goroutine 1 [running]:", "  main.main()", "  \t/gopath/src/probe/main.go:26 +0x325", ""),
+					prefix: "panic: reflect.Set: value of type string is not assignable to type int\n\n",
+					suffix: "  goroutine 1 [running]:\n  main.main()\n  \t/gopath/src/probe/main.go:26 +0x325\n",
+					want:   reflectWant,
 				},
 
 				{
@@ -3112,6 +3462,38 @@ func TestScanSnapshot(t *testing.T) {
 							},
 							ID:    1,
 							First: true,
+						},
+					},
+				},
+
+				// Captured from go1.27.5 with go test, then cut after the "created
+				// by" line: the last goroutine misses its file line.
+				{
+					name: "IndentedCreatedErr",
+					in: []string{
+						"  goroutine 6 [running]:",
+						"  example.com/x.TestStack(0x2a837210248)",
+						"  \t/gopath/src/x/x_test.go:17 +0x18",
+						"  created by testing.(*T).Run in goroutine 1",
+						"--- FAIL: TestStack (0.00s)",
+						"",
+					},
+					suffix: "--- FAIL: TestStack (0.00s)\n",
+					err:    errors.New(`inconsistent indentation: "--- FAIL: TestStack (0.00s)", expected "  "`),
+					want: []*Goroutine{
+						{
+							State: "running",
+							CreatedBy: Stack{
+								Calls: []Call{newCall("testing.(*T).Run", Args{}, "", 0)},
+							},
+							Stack: Stack{
+								Calls: []Call{
+									newCall("example.com/x.TestStack", Args{Values: []Arg{ptr64(0x2a837210248, "")}}, "/gopath/src/x/x_test.go", 17),
+								},
+							},
+							ID:        6,
+							CreatorID: 1,
+							First:     true,
 						},
 					},
 				},

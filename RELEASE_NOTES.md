@@ -219,6 +219,37 @@
   A register dump that `-----` and `SIGQUIT: quit` do not follow, in the
   order that the runtime prints them, ends the snapshot, so the dumps of two
   processes in one log stay separate.
+- A crash dump counts each goroutine once. With `GOTRACEBACK=crash`, the
+  thread that gets the signal prints every goroutine: one that runs on another
+  thread as `goroutine running on other thread; stack unavailable`, one in a
+  system call or a cgo call with its stack. Each other thread then prints the
+  goroutine that it runs. `Snapshot.Goroutines` held both prints, so `pp`
+  counted such a goroutine twice, e.g. a bucket of the goroutines that run
+  `spin` and also:
+
+  ```
+  4: running [locked] [Created by main.start in goroutine 1 @ main.go:41]
+              <unavailable>:0       ()
+  ```
+
+  and `2: syscall [Created by main.main in goroutine 1 @ main.go:58]` for one
+  goroutine, now `1: syscall ...`. Only the print of the goroutine's own thread
+  is kept, at the place of that print. Goroutine 0, the system stack of a
+  thread, stays once per thread. A goroutine that no other thread prints again,
+  e.g. after a panic, which does not relay the signal, keeps its
+  `<unavailable>` stack. A goroutine printed twice outside a crash dump, e.g.
+  by two `debug.PrintStack` calls each followed by a blank line, keeps both
+  prints.
+- A goroutine dump indented with spaces or tabs parses as the dump without
+  indentation. The scan lost the indentation at the second goroutine header,
+  so `pp` stopped there, e.g. printed `1: chan receive` without frames and the
+  rest of the dump as text, and a crash dump split at each thread. A line
+  without the indentation ends the dump as text, unless the last goroutine
+  misses a line; `pp` printed the text, then
+  `Failed: inconsistent indentation: "--- FAIL: TestStack (0.00s)", expected "  "`
+  and exited with status 1. A goroutine header with another indentation starts
+  another snapshot. Another prefix, e.g. a timestamp or `[pod] `, is not
+  recognized: the dump stays text.
 - A goroutine dump followed by a race report, e.g. `runtime.Stack` output then
   a data race in one log, made `pp` and `ScanSnapshot` panic with
   `panic: internal failure; expected s.Goroutines to be nil`. The goroutines

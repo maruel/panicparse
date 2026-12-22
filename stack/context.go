@@ -101,7 +101,11 @@ func (o *Opts) isValid() bool {
 type Snapshot struct {
 	// Goroutines is the Goroutines found.
 	//
-	// They are in the order that they were printed.
+	// They are in the order that they were printed. With GOTRACEBACK=crash,
+	// the thread that gets the signal prints every goroutine, then each other
+	// thread prints again the goroutine that it runs; only that later print is
+	// kept. Goroutine 0, the system stack of a thread, can be there once per
+	// thread.
 	Goroutines []*Goroutine
 
 	// LocalGOROOT is copied from Opts.
@@ -702,8 +706,9 @@ var (
 // and goes to, in declaration order. A line that does not fit moves the scan
 // to done when it may follow a snapshot, back to looking after a lone race
 // header line, and otherwise keeps the state and ends the snapshot with an
-// error. In a goroutine dump, a line whose indentation differs from the one of
-// the goroutine header moves the scan to done.
+// error. In a goroutine dump, a non-empty line without the indentation of the
+// first goroutine header moves the scan to done, with an error when the last
+// goroutine misses a line.
 type state int
 
 const (
@@ -736,7 +741,9 @@ const (
 	// Regexp: reRoutineHeader
 	// Signature: "goroutine 1 [running]:"
 	// Goroutine header was found. From gotFileFunc, it is the goroutine that a
-	// thread runs after the frames of its system stack, goroutine 0.
+	// thread runs after the frames of its system stack, goroutine 0. From
+	// gotRegisters or gotFileFunc, a goroutine other than 0 replaces the one
+	// with its ID that the first thread of a crash dump printed.
 	// from: looking, betweenRoutine, gotRegisters, gotFileFunc
 	// to: done, gotFunc, gotFileFunc, gotUnavail
 	gotRoutineHeader
@@ -774,7 +781,7 @@ const (
 	gotAncestorElided
 	// Regexp: reUnavail
 	// Signature: "goroutine running on other thread; stack unavailable"
-	// State when the goroutine stack is instead is reUnavail.
+	// The goroutine runs on another thread; its stack is not printed.
 	// from: gotRoutineHeader
 	// to: done, betweenRoutine, gotCreated
 	gotUnavail
@@ -873,31 +880,35 @@ func (s *scanningState) scan(line []byte) (bool, error) {
 		cur = s.Goroutines[len(s.Goroutines)-1]
 	}
 	trimmed, eol := trimEOL(line)
-	if !eol && (s.state == looking || s.state == done) {
+	if !eol && s.state == looking {
 		// A final unterminated line is ignored when no snapshot is active.
 		return false, nil
 	}
 
 	if len(trimmed) != 0 && len(s.prefix) != 0 {
-		// This can only be the case if s.state != looking | done or the line is
-		// empty.
+		// A snapshot is active: only its first goroutine header sets the prefix.
 		if !bytes.HasPrefix(trimmed, s.prefix) {
-			prefix := s.prefix
-			if s.state == gotFunc {
-				// The indentation error supersedes any about the held line.
-				_, _ = s.takeGoFunc(cur)
-			}
+			// The line is not part of the snapshot: it ends there when its last
+			// goroutine is complete, as after a line that fits no state.
+			st := s.state
 			s.state = done
-			s.prefix = nil
-			return false, fmt.Errorf("inconsistent indentation: %q, expected %q", trimmed, prefix)
+			switch st {
+			case betweenRoutine, gotRegisters, gotFileFunc, gotFileCreated, gotAncestorElided:
+				return false, nil
+			case gotFunc:
+				// The error supersedes any about the held line.
+				if ok, err := s.takeGoFunc(cur); !ok && err == nil {
+					return false, nil
+				}
+			default:
+				// The last goroutine misses a line.
+			}
+			return false, fmt.Errorf("inconsistent indentation: %q, expected %q", trimmed, s.prefix)
 		}
 		trimmed = trimmed[len(s.prefix):]
 	}
 
 	switch s.state {
-	case done:
-		return false, nil
-
 	case looking, betweenRoutine, gotRegisters:
 		// When looking, we could look for '^panic:' but this is more risky, there
 		// can be a lot of junk between this and the stack dump.
@@ -1201,9 +1212,15 @@ func (s *scanningState) scanFuncLine(g *Goroutine, line, trimmed []byte) (bool, 
 
 // scanRoutineHeader parses a goroutine header and starts its goroutine. It
 // releases the held lines.
+//
+// The indentation of the first header is the prefix of every line of the
+// snapshot; scan removes it from the others, so they have none left.
 func (s *scanningState) scanRoutineHeader(trimmed []byte) bool {
 	match := reRoutineHeader.FindSubmatch(trimmed)
 	if match == nil {
+		return false
+	}
+	if s.state != looking && len(match[1]) != 0 {
 		return false
 	}
 	set := match[5]
@@ -1230,6 +1247,14 @@ func (s *scanningState) scanRoutineHeader(trimmed []byte) bool {
 			sleep, _ = atou(match2[1])
 		}
 	}
+	if id != 0 && (s.state == gotRegisters || s.state == gotFileFunc) {
+		// A thread that the signal of a crash dump is relayed to prints the
+		// goroutine that it runs, after the relay lines or after the frames of
+		// its system stack, goroutine 0. The first thread printed it already, as
+		// running on another thread without its stack, or with the stack of
+		// its system call; this print replaces it.
+		s.Goroutines = slices.DeleteFunc(s.Goroutines, func(g *Goroutine) bool { return g.ID == id })
+	}
 	g := &Goroutine{
 		State:    string(items[0]),
 		SleepMin: sleep,
@@ -1244,8 +1269,10 @@ func (s *scanningState) scanRoutineHeader(trimmed []byte) bool {
 		s.Goroutines = make([]*Goroutine, 0, 4)
 	}
 	s.Goroutines = append(s.Goroutines, g)
+	if s.state == looking {
+		s.prefix = append([]byte{}, match[1]...)
+	}
 	s.state = gotRoutineHeader
-	s.prefix = append([]byte{}, match[1]...)
 	s.pending = s.pending[:0]
 	return true
 }
@@ -1290,13 +1317,13 @@ func (s *scanningState) holdRegisters(line, trimmed []byte) bool {
 	return true
 }
 
-// heldLines returns the lines held in state gotRegisters, each ending with
-// "\n".
+// heldLines returns the lines held in state gotRegisters without the prefix,
+// each ending with "\n".
 func (s *scanningState) heldLines() []byte {
 	var b []byte
 	for l := range bytes.Lines(s.pending) {
 		l, _ = trimEOL(l)
-		b = append(append(b, l...), '\n')
+		b = append(append(b, bytes.TrimPrefix(l, s.prefix)...), '\n')
 	}
 	return b
 }
