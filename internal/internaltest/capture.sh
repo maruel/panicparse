@@ -10,6 +10,10 @@ set -euo pipefail
 # Each recording is testdata/<goos>_<goarch>[_<flavor>]/<scenario>.txt. The
 # flavor names how the binary is built and run; see set_flavor. The scenario
 # panicweb serves cmd/panicweb; any other is a subcommand of cmd/panic.
+#
+# TODO: Record the forms that need another platform, toolchain or mode:
+# linux_386, which has no register ABI; Go 1.24.0; GOPATH mode; vendored and
+# replaced modules; "go test" output; GORACE settings.
 readonly recordings=(
   linux_amd64/args_stale
   linux_amd64/panicweb
