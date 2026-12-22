@@ -1,27 +1,27 @@
 GOTRACEBACK=all
 ==================
 WARNING: DATA RACE
-Read at 0x0000006b1560 by goroutine 9:
+Read at 0x0000006c5560 by goroutine 9:
   main.panicDoRaceRead()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:162 +0x29
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:167 +0x28
   main.panicRace.func2()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:200 +0x1d
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:207 +0x44
 
-Previous write at 0x0000006b1560 by goroutine 8:
+Previous write at 0x0000006c5560 by goroutine 8:
   main.panicDoRaceWrite()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:158 +0x24
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:163 +0x2d
   main.panicRace.func1()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:194 +0x18
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:201 +0x35
 
 Goroutine 9 (running) created at:
   main.panicRace()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:198 +0x50
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:205 +0x1e4
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:78 +0x335
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:79 +0x8f4
 
 Goroutine 8 (running) created at:
   main.panicRace()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:193 +0x44
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:200 +0x14f
   main.main()
-      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:78 +0x335
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:79 +0x8f4
 ==================

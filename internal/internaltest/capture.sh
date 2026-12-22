@@ -11,8 +11,12 @@ set -euo pipefail
 # flavor names how the binary is built and run; see set_flavor. The scenario
 # panicweb serves cmd/panicweb; any other is a subcommand of cmd/panic.
 readonly recordings=(
+  linux_amd64/args_stale
   linux_amd64/panicweb
+  linux_amd64/unnamed_struct
   linux_amd64_race/race
+  linux_amd64_race/race_main
+  linux_amd64_race/race_unnamed_struct
 )
 
 usage() {
@@ -23,18 +27,20 @@ usage() {
 }
 
 # set_flavor sets the build flags and the exit status of cmd/panic for the
-# flavor of the host directory $1, or fails for an unknown flavor.
+# flavor of the host directory $1, or fails for an unknown flavor. Optimization
+# and inlining are disabled in the main package, as internaltest.Compile does
+# for the tests that run the scenarios.
 set_flavor() {
   local f="${1#"${goos}_${goarch}"}"
   case "${f#_}" in
   '')
-    build_flags=()
+    build_flags=(-gcflags='-N -l')
     want_status=2
     ;;
   race)
-    build_flags=(-race)
-    # halt_on_error=1 makes the race detector exit with 66 after its first
-    # report.
+    build_flags=(-gcflags='-N -l' -race)
+    # The race detector exits with 66 after a report: at once with
+    # halt_on_error=1, else when the program exits with 0.
     want_status=66
     ;;
   *)

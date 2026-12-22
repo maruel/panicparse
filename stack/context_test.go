@@ -46,12 +46,6 @@ func TestScanSnapshot(t *testing.T) {
 	})
 	t.Run("Synthetic", func(t *testing.T) {
 		t.Parallel()
-		// stale returns ptr64(v, name) marked as possibly stale.
-		stale := func(v uint64, name string) Arg {
-			a := ptr64(v, name)
-			a.IsInaccurate = true
-			return a
-		}
 		// Captured from go1.27.5: calls from main, stdlib and a third party
 		// module whose last path element holds a dot.
 		reflectPanic := []string{
@@ -94,7 +88,7 @@ func TestScanSnapshot(t *testing.T) {
 								{IsAggregate: true, Fields: Args{Values: []Arg{
 									{Value: 0x547468, Name: "#2", IsPtr: true, IsInaccurate: true},
 									{Value: 0x499660, Name: "#1", IsPtr: true, IsInaccurate: true},
-									stale(0x356d2090ed98, ""),
+									stale(ptr64(0x356d2090ed98, "")),
 								}}},
 								{IsAggregate: true, Fields: Args{Values: []Arg{{Value: 0x490fd4, IsPtr: true}, {Value: 0xb}}}},
 								{Value: 0x5476a8, Name: "#3", IsPtr: true},
@@ -107,8 +101,8 @@ func TestScanSnapshot(t *testing.T) {
 							Args{Values: []Arg{
 								{IsAggregate: true, Fields: Args{Values: []Arg{
 									{Value: 0x5476a8, Name: "#3", IsPtr: true, IsInaccurate: true},
-									stale(0x356d208600e8, ""),
-									stale(0x356d2090ee38, ""),
+									stale(ptr64(0x356d208600e8, "")),
+									stale(ptr64(0x356d2090ee38, "")),
 								}}},
 								{IsAggregate: true, Fields: Args{Values: []Arg{
 									{Value: 0x547468, Name: "#2", IsPtr: true, IsInaccurate: true},
@@ -120,7 +114,7 @@ func TestScanSnapshot(t *testing.T) {
 							2171),
 						newCall(
 							"gopkg.in/yaml%2ev2.handleErr",
-							Args{Values: []Arg{stale(0x75c1050fbda0, "")}},
+							Args{Values: []Arg{stale(ptr64(0x75c1050fbda0, ""))}},
 							"/gopath/pkg/mod/gopkg.in/yaml.v2@v2.4.0/yaml.go",
 							8),
 						newCall(
@@ -1630,7 +1624,7 @@ func TestScanSnapshot(t *testing.T) {
 										575),
 									newCall(
 										"runtime.futexsleep",
-										Args{Values: []Arg{{Value: 0x17, IsInaccurate: true}, stale(0xbafabd10, ""), {Value: 0x454ea8, IsPtr: true, IsInaccurate: true}}},
+										Args{Values: []Arg{{Value: 0x17, IsInaccurate: true}, stale(ptr64(0xbafabd10, "")), {Value: 0x454ea8, IsPtr: true, IsInaccurate: true}}},
 										"/goroot/src/runtime/os_linux.go",
 										73),
 									newCall("runtime.notesleep", Args{Values: []Arg{ptr64(0x3e65baf90960, "#1")}}, "/goroot/src/runtime/lock_futex.go", 47),
@@ -2473,7 +2467,7 @@ func TestScanSnapshot(t *testing.T) {
 									newCall("foo/bar.TestArchiveFail.func1", Args{}, "/gopath/src/foo/bar/bar_test.go", 14),
 									newCall(
 										"foo/bar.TestArchiveFail",
-										Args{Values: []Arg{stale(0x216e6df42248, "#1")}},
+										Args{Values: []Arg{stale(ptr64(0x216e6df42248, "#1"))}},
 										"/gopath/src/foo/bar/bar_test.go",
 										15),
 									newCall(
@@ -2613,119 +2607,6 @@ func TestScanSnapshot(t *testing.T) {
 					prefix: "panic: reflect.Set: value of type string is not assignable to type int\n\n",
 					suffix: "  goroutine 1 [running]:\n  main.main()\n  \t/gopath/src/probe/main.go:26 +0x325\n",
 					want:   reflectWant,
-				},
-
-				{
-					name:   "Race",
-					in:     []string{string(internaltest.Recording("linux_amd64_race", "race"))},
-					prefix: "GOTRACEBACK=all\n",
-					want: []*Goroutine{
-						{
-							State: "running",
-							CreatedBy: Stack{
-								Calls: []Call{
-									newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 198),
-									newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
-								},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.panicDoRaceRead", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 162),
-									newCall("main.panicRace.func2", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 200),
-								},
-							},
-							ID:       9,
-							First:    true,
-							RaceAddr: 0x6b1560,
-						},
-						{
-							State: "running",
-							CreatedBy: Stack{
-								Calls: []Call{
-									newCall("main.panicRace", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 193),
-									newCall("main.main", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 78),
-								},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.panicDoRaceWrite", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 158),
-									newCall("main.panicRace.func1", Args{}, "/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go", 194),
-								},
-							},
-							ID:        8,
-							RaceWrite: true,
-							RaceAddr:  0x6b1560,
-						},
-					},
-				},
-
-				// Captured from go1.27.5 on linux/amd64: a method promoted to an
-				// unnamed struct whose field has a struct tag holding '%'.
-				{
-					name: "RaceUnnamedStructTag",
-					in: []string{
-						string(raceHeaderFooter),
-						string(raceHeader),
-						"Read at 0x0000005cb4e8 by goroutine 7:",
-						"  example.com/probe/lib.(*T).M()",
-						"      /src/probe/lib/lib.go:13 +0x4a",
-						`  go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M()`,
-						"      <autogenerated>:1 +0x18",
-						"  main.call()",
-						"      /src/probe/main.go:32 +0x3b",
-						"",
-						"Previous write at 0x0000005cb4e8 by goroutine 8:",
-						"  example.com/probe/lib.(*T).M()",
-						"      /src/probe/lib/lib.go:13 +0x64",
-						`  go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M()`,
-						"      <autogenerated>:1 +0x18",
-						"  main.call()",
-						"      /src/probe/main.go:32 +0x3b",
-						"",
-						"Goroutine 7 (running) created at:",
-						"  main.main()",
-						"      /src/probe/main.go:113 +0x3a6",
-						"",
-						"Goroutine 8 (finished) created at:",
-						"  main.main()",
-						"      /src/probe/main.go:114 +0x284",
-						string(raceHeaderFooter),
-						"",
-					},
-					want: []*Goroutine{
-						{
-							State: "running",
-							CreatedBy: Stack{
-								Calls: []Call{newCall("main.main", Args{}, "/src/probe/main.go", 113)},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("example.com/probe/lib.(*T).M", Args{}, "/src/probe/lib/lib.go", 13),
-									newCall(`go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M`, Args{}, "<autogenerated>", 1),
-									newCall("main.call", Args{}, "/src/probe/main.go", 32),
-								},
-							},
-							ID:       7,
-							First:    true,
-							RaceAddr: 0x5cb4e8,
-						},
-						{
-							State: "finished",
-							CreatedBy: Stack{
-								Calls: []Call{newCall("main.main", Args{}, "/src/probe/main.go", 114)},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("example.com/probe/lib.(*T).M", Args{}, "/src/probe/lib/lib.go", 13),
-									newCall(`go:(*struct { example.com/probe/lib.T "json:\"%d[x]\""; main.x int }).M`, Args{}, "<autogenerated>", 1),
-									newCall("main.call", Args{}, "/src/probe/main.go", 32),
-								},
-							},
-							ID:        8,
-							RaceWrite: true,
-							RaceAddr:  0x5cb4e8,
-						},
-					},
 				},
 
 				// Captured from go1.27.5 on linux/amd64: main.touch called through
@@ -2906,128 +2787,6 @@ func TestScanSnapshot(t *testing.T) {
 							ID:        7,
 							RaceWrite: true,
 							RaceAddr:  0x5d9018,
-						},
-					},
-				},
-
-				// Captured from go1.27.5 on linux/amd64: the race runtime names the
-				// main goroutine, whose creation it does not print. The text after
-				// the footer is the suffix.
-				{
-					name: "RaceMainGoroutine",
-					in: []string{
-						string(raceHeaderFooter),
-						string(raceHeader),
-						"Read at 0x00000060e1d8 by goroutine 7:",
-						"  main.read()",
-						"      /gopath/src/probe/main.go:24 +0x28",
-						"  main.mainPrev.func1()",
-						"      /gopath/src/probe/main.go:65 +0x3d",
-						"",
-						"Previous write at 0x00000060e1d8 by main goroutine:",
-						"  main.write()",
-						"      /gopath/src/probe/main.go:21 +0x3a",
-						"  main.mainPrev()",
-						"      /gopath/src/probe/main.go:68 +0xe6",
-						"  main.main()",
-						"      /gopath/src/probe/main.go:112 +0x244",
-						"",
-						"Goroutine 7 (running) created at:",
-						"  main.mainPrev()",
-						"      /gopath/src/probe/main.go:63 +0xdc",
-						"  main.main()",
-						"      /gopath/src/probe/main.go:112 +0x244",
-						string(raceHeaderFooter),
-						"Found 1 data race(s)",
-						"exit status 66",
-						"",
-					},
-					suffix: "Found 1 data race(s)\nexit status 66\n",
-					want: []*Goroutine{
-						{
-							State: "running",
-							CreatedBy: Stack{
-								Calls: []Call{
-									newCall("main.mainPrev", Args{}, "/gopath/src/probe/main.go", 63),
-									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 112),
-								},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
-									newCall("main.mainPrev.func1", Args{}, "/gopath/src/probe/main.go", 65),
-								},
-							},
-							ID:       7,
-							First:    true,
-							RaceAddr: 0x60e1d8,
-						},
-						{
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.write", Args{}, "/gopath/src/probe/main.go", 21),
-									newCall("main.mainPrev", Args{}, "/gopath/src/probe/main.go", 68),
-									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 112),
-								},
-							},
-							ID:        1,
-							RaceWrite: true,
-							RaceAddr:  0x60e1d8,
-						},
-					},
-				},
-
-				// Captured from go1.27.5 on linux/amd64: the current access is by
-				// the main goroutine.
-				{
-					name: "RaceMainGoroutineFirst",
-					in: []string{
-						string(raceHeaderFooter),
-						string(raceHeader),
-						"Read at 0x00000060e1d8 by main goroutine:",
-						"  main.read()",
-						"      /gopath/src/probe/main.go:24 +0x28",
-						"  main.main()",
-						"      /gopath/src/probe/main.go:110 +0x370",
-						"",
-						"Previous write at 0x00000060e1d8 by goroutine 7:",
-						"  main.write()",
-						"      /gopath/src/probe/main.go:21 +0x3a",
-						"  main.main.gowrap1()",
-						"      /gopath/src/probe/main.go:108 +0x2e",
-						"",
-						"Goroutine 7 (finished) created at:",
-						"  main.main()",
-						"      /gopath/src/probe/main.go:108 +0x357",
-						string(raceHeaderFooter),
-						"",
-					},
-					want: []*Goroutine{
-						{
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.read", Args{}, "/gopath/src/probe/main.go", 24),
-									newCall("main.main", Args{}, "/gopath/src/probe/main.go", 110),
-								},
-							},
-							ID:       1,
-							First:    true,
-							RaceAddr: 0x60e1d8,
-						},
-						{
-							State: "finished",
-							CreatedBy: Stack{
-								Calls: []Call{newCall("main.main", Args{}, "/gopath/src/probe/main.go", 108)},
-							},
-							Stack: Stack{
-								Calls: []Call{
-									newCall("main.write", Args{}, "/gopath/src/probe/main.go", 21),
-									newCall("main.main.gowrap1", Args{}, "/gopath/src/probe/main.go", 108),
-								},
-							},
-							ID:        7,
-							RaceWrite: true,
-							RaceAddr:  0x60e1d8,
 						},
 					},
 				},
@@ -4064,7 +3823,7 @@ func TestScanSnapshot(t *testing.T) {
 							"main.main",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							76,
+							77,
 						),
 					},
 				},
@@ -4092,19 +3851,19 @@ func TestScanSnapshot(t *testing.T) {
 							"main.panicint",
 							Args{Values: []Arg{{Value: 42}}},
 							pathJoin(ppDir, "main.go"),
-							95,
+							96,
 						),
 						newCallLocal(
-							"main.init.func10",
+							"main.init.func11",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							943,
+							1036,
 						),
 						newCallLocal(
 							"main.main",
 							Args{},
 							pathJoin(ppDir, "main.go"),
-							78,
+							79,
 						),
 					},
 				},
@@ -4809,10 +4568,9 @@ func TestScanSnapshot(t *testing.T) {
 		compareGoroutines(t, want, s.Goroutines)
 	})
 	// Runs github.com/maruel/panicparse/v2/cmd/panic with every supported panic
-	// mode.
+	// mode, and parses each recording of a mode with the same assertions.
 	t.Run("Panic", func(t *testing.T) {
 		t.Parallel()
-		cmds := internaltest.PanicOutputs()
 		want := map[string]int{
 			"chan_receive":              2,
 			"chan_send":                 2,
@@ -4826,60 +4584,99 @@ func TestScanSnapshot(t *testing.T) {
 
 		// Test runtime code. For those not in "custom", just assert that they
 		// succeed.
-		custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, string){
+		custom := map[string]func(*testing.T, *Snapshot, *bytes.Buffer, []byte, string){
 			"args_elided":         testPanicArgsElided,
+			"args_stale":          testPanicArgsStale,
 			"goroutine_ancestors": testPanicGoroutineAncestors,
 			"goroutine_creators":  testPanicGoroutineCreators,
 			"goroutine_labels":    testPanicGoroutineLabels,
 			"mismatched":          testPanicMismatched,
 			"race":                testPanicRace,
+			"race_main":           testPanicRaceMain,
+			"race_unnamed_struct": testPanicRaceUnnamedStruct,
 			"str":                 testPanicStr,
+			"unnamed_struct":      testPanicUnnamedStruct,
 			"utf8":                testPanicUTF8,
 		}
-		if data, err := internaltest.PanicRaceOutput(); err != nil {
-			t.Run("race", func(t *testing.T) {
-				t.Parallel()
-				t.Skip(err)
-			})
-			delete(custom, "race")
-		} else {
-			cmds["race"] = data
-		}
-		// Make sure all custom handlers are showing up in cmds.
-		for n := range custom {
-			if _, ok := cmds[n]; !ok {
-				t.Fatalf("untested mode %q:\n%v", n, cmds[n])
+		// check parses data, the output of mode cmd.
+		check := func(t *testing.T, cmd string, data []byte) {
+			prefix := bytes.Buffer{}
+			r := bytes.NewReader(data)
+			s, suffix, err := ScanSnapshot(r, &prefix, defaultOpts())
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			if s == nil {
+				t.Fatal("context is nil")
+			}
+			// A method wrapper of an unnamed struct has no source file.
+			if got, found := s.guessPaths(), cmd != "race_unnamed_struct" && cmd != "unnamed_struct"; got != found {
+				t.Fatalf("guessPaths() = %t, want %t", got, found)
+			}
+			// The text after the snapshot.
+			suffix = append(suffix, data[len(data)-r.Len():]...)
+			if f := custom[cmd]; f != nil {
+				f(t, s, &prefix, suffix, ppDir)
+				return
+			}
+			compareString(t, "", string(suffix))
+			e := want[cmd]
+			if e == 0 {
+				e = 1
+			}
+			if got := len(s.Goroutines); got != e {
+				t.Fatalf("unexpected Goroutines; want %d, got %d", e, got)
 			}
 		}
 
-		for cmd, data := range cmds {
-			t.Run(cmd, func(t *testing.T) {
-				t.Parallel()
-				prefix := bytes.Buffer{}
-				s, suffix, err := ScanSnapshot(bytes.NewReader(data), &prefix, defaultOpts())
-				if err != nil && !errors.Is(err, io.EOF) {
-					t.Fatal(err)
+		t.Run("Live", func(t *testing.T) {
+			t.Parallel()
+			cmds := internaltest.PanicOutputs()
+			race, err := internaltest.PanicRaceOutputs()
+			if err != nil {
+				t.Run("race", func(t *testing.T) {
+					t.Parallel()
+					t.Skip(err)
+				})
+			}
+			maps.Copy(cmds, race)
+			// Make sure all custom handlers are showing up in cmds.
+			for n := range custom {
+				if _, ok := cmds[n]; !ok && (err == nil || !internaltest.NeedsRace(n)) {
+					t.Fatalf("untested mode %q", n)
 				}
-				if s == nil {
-					t.Fatal("context is nil")
+			}
+			for cmd, data := range cmds {
+				t.Run(cmd, func(t *testing.T) {
+					t.Parallel()
+					// The words that a function leaves stale depend on the register
+					// allocation of the architecture; the expectations are those of
+					// the recording.
+					if cmd == "args_stale" && runtime.GOARCH != "amd64" {
+						t.Skip("stale words differ on " + runtime.GOARCH)
+					}
+					check(t, cmd, data)
+				})
+			}
+		})
+
+		t.Run("Recorded", func(t *testing.T) {
+			t.Parallel()
+			for dir, scenario := range internaltest.Recordings() {
+				if scenario == "panicweb" {
+					// It is the output of cmd/panicweb; benchmarks read it.
+					continue
 				}
-				if !s.guessPaths() {
-					t.Fatal("expected GuessPaths to work")
-				}
-				compareString(t, "", string(suffix))
-				if f := custom[cmd]; f != nil {
-					f(t, s, &prefix, ppDir)
-					return
-				}
-				e := want[cmd]
-				if e == 0 {
-					e = 1
-				}
-				if got := len(s.Goroutines); got != e {
-					t.Fatalf("unexpected Goroutines; want %d, got %d", e, got)
-				}
-			})
-		}
+				t.Run(dir+"/"+scenario, func(t *testing.T) {
+					t.Parallel()
+					// Replace the checkout path that capture.sh made generic with the
+					// local one, so that the recording parses as the output of a local
+					// run on the same sources.
+					data := bytes.ReplaceAll(internaltest.Recording(dir, scenario), []byte("/gopath/src/github.com/maruel/panicparse/"), []byte(panicParseDir+"/"))
+					check(t, scenario, data)
+				})
+			}
+		})
 	})
 	// Parses the panicweb output.
 	//
@@ -7806,11 +7603,11 @@ func main() {
 		t.Parallel()
 		t.Run("race", func(t *testing.T) {
 			t.Parallel()
-			data, err := internaltest.PanicRaceOutput()
+			race, err := internaltest.PanicRaceOutputs()
 			if err != nil {
 				t.Skip(err)
 			}
-			s, _, err := ScanSnapshot(bytes.NewReader(data), io.Discard, DefaultOpts())
+			s, _, err := ScanSnapshot(bytes.NewReader(race["race"]), io.Discard, DefaultOpts())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -8219,7 +8016,8 @@ const (
 
 //
 
-func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
+func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
 	}
@@ -8238,9 +8036,9 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 							Elided: true,
 						},
 						pathJoin(ppDir, "main.go"),
-						111),
-					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 823),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
+						112),
+					newCallLocal("main.init.func1", Args{}, pathJoin(ppDir, "main.go"), 903),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
 				},
 			},
 			ID:    1,
@@ -8250,7 +8048,72 @@ func testPanicArgsElided(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 	compareGoroutines(t, want, s.Goroutines)
 }
 
-func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, ppDir string) {
+func testPanicArgsStale(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "GOTRACEBACK=all\npanic: stale\n\n", b.String())
+	compareString(t, "", string(suffix))
+	if err := s.augment(); err != nil {
+		t.Fatal(err)
+	}
+	ptr := Arg{IsPtr: true}
+	internalGo := pathJoin(ppDir, "internal", "internal.go")
+	want := []*Goroutine{
+		{
+			State: "running",
+			CreatedBy: Stack{
+				Calls: []Call{newCallLocal("main.init.func2", Args{}, pathJoin(ppDir, "main.go"), 915)},
+			},
+			Stack: Stack{
+				Calls: []Call{
+					newCallLocal("github.com/maruel/panicparse/v2/cmd/panic/internal.fail", Args{}, internalGo, 68),
+					newCallLocal(
+						"github.com/maruel/panicparse/v2/cmd/panic/internal.staleWords",
+						Args{
+							Values: []Arg{
+								agg(ptr64(0x3ff0000000000000, ""), stale(Arg{})),
+								agg(stale(Arg{}), ptr64(0xc0800000, "")),
+								agg(agg(stale(Arg{}), stale(Arg{})), stale(Arg{}), agg(stale(Arg{}), stale(Arg{}))),
+							},
+							Processed: []string{
+								"complex128{0x3ff0000000000000, 0x0?}",
+								"complex64{0x0?, 0xc0800000}",
+								"Words{complex64{0x0?, 0x0?}, 0x0?, string(0x0?, len=0x0?)}",
+							},
+						},
+						internalGo,
+						62),
+					newCallLocal(
+						"github.com/maruel/panicparse/v2/cmd/panic/internal.StaleWords",
+						Args{
+							Values: []Arg{
+								agg(stale(ptr), Arg{Value: 4}),
+								stale(Arg{}),
+								agg(stale(ptr), Arg{Value: 1}, stale(Arg{})),
+								agg(ptr, stale(ptr)),
+							},
+							Processed: []string{
+								"string(0x0?, len=4)",
+								"0x0?",
+								"[]byte(0x0? len=1 cap=0x0?)",
+								"any{0x0, 0x0?}",
+							},
+						},
+						internalGo,
+						47),
+				},
+			},
+			CreatorID: 1,
+			First:     true,
+		},
+	}
+	// The ID depends on the runtime.
+	for _, g := range s.Goroutines {
+		g.ID = 0
+	}
+	compareGoroutinesAnyPtr(t, want, s.Goroutines)
+}
+
+func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if got := len(s.Goroutines); got != 7 {
 		t.Fatalf("want 7 goroutines, got %d", got)
 	}
@@ -8260,21 +8123,21 @@ func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, ppD
 	root := Ancestor{
 		Stack: Stack{
 			Calls: []Call{
-				newCallLocal("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 224),
-				newCallLocal("main.panicGoroutineAncestors", Args{Elided: true}, mainGo, 216),
-				newCallLocal("main.main", Args{Elided: true}, mainGo, 79),
+				newCallLocal("main.panicGoroutineCreators", Args{Elided: true}, mainGo, 303),
+				newCallLocal("main.panicGoroutineAncestors", Args{Elided: true}, mainGo, 295),
+				newCallLocal("main.main", Args{Elided: true}, mainGo, 80),
 			},
 		},
 	}
 	parent := Ancestor{
 		Stack: Stack{
 			Calls: []Call{
-				newCallLocal("main.spawnSleepers", Args{Elided: true}, mainGo, 238),
-				newCallLocal("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 226),
+				newCallLocal("main.spawnSleepers", Args{Elided: true}, mainGo, 317),
+				newCallLocal("main.panicGoroutineCreators.func1", Args{Elided: true}, mainGo, 305),
 			},
 		},
 		CreatedBy: Stack{
-			Calls: []Call{newCallLocal("main.panicGoroutineCreators", Args{}, mainGo, 224)},
+			Calls: []Call{newCallLocal("main.panicGoroutineCreators", Args{}, mainGo, 303)},
 		},
 	}
 	var parents, creators []int
@@ -8311,7 +8174,8 @@ func testPanicGoroutineAncestors(t *testing.T, s *Snapshot, _ *bytes.Buffer, ppD
 	}
 }
 
-func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
+func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, suffix []byte, _ string) {
+	compareString(t, "", string(suffix))
 	if got := len(s.Goroutines); got != 7 {
 		t.Fatalf("want 7 goroutines, got %d", got)
 	}
@@ -8362,7 +8226,8 @@ func testPanicGoroutineCreators(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ st
 	}
 }
 
-func testPanicGoroutineLabels(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ string) {
+func testPanicGoroutineLabels(t *testing.T, s *Snapshot, _ *bytes.Buffer, suffix []byte, _ string) {
+	compareString(t, "", string(suffix))
 	want := [][]Label{
 		{
 			{Key: "", Value: "empty key"},
@@ -8401,7 +8266,8 @@ func testPanicGoroutineLabels(t *testing.T, s *Snapshot, _ *bytes.Buffer, _ stri
 	}
 }
 
-func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
+func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
 	}
@@ -8423,8 +8289,8 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 						Args{},
 						pathJoin(ppDir, "internal", "incorrect", "correct.go"),
 						11),
-					newCallLocal("main.init.func12", Args{}, pathJoin(ppDir, "main.go"), 958),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
+					newCallLocal("main.init.func13", Args{}, pathJoin(ppDir, "main.go"), 1051),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
 				},
 			},
 			ID:    1,
@@ -8434,7 +8300,8 @@ func testPanicMismatched(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir strin
 	compareGoroutines(t, want, s.Goroutines)
 }
 
-func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
+func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
 	}
@@ -8450,13 +8317,13 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						198,
+						205,
 					),
 					newCallLocal(
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						78,
+						79,
 					),
 				},
 			},
@@ -8466,12 +8333,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicDoRaceRead",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						162),
+						167),
 					newCallLocal(
 						"main.panicRace.func2",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						200),
+						207),
 				},
 			},
 			RaceAddr: pointer,
@@ -8486,13 +8353,13 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicRace",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						193,
+						200,
 					),
 					newCallLocal(
 						"main.main",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						78,
+						79,
 					),
 				},
 			},
@@ -8502,12 +8369,12 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						"main.panicDoRaceWrite",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						158),
+						163),
 					newCallLocal(
 						"main.panicRace.func1",
 						Args{},
 						pathJoin(ppDir, "main.go"),
-						194),
+						201),
 				},
 			},
 			RaceWrite: true,
@@ -8525,7 +8392,146 @@ func testPanicRace(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	compareGoroutines(t, want, s.Goroutines)
 }
 
-func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
+func testPanicRaceMain(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "GOTRACEBACK=all\n", b.String())
+	// The second report follows the first one.
+	prefix := bytes.Buffer{}
+	s2, suffix, err := ScanSnapshot(bytes.NewReader(suffix), &prefix, defaultOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s2.guessPaths() {
+		t.Fatal("expected GuessPaths to work")
+	}
+	compareString(t, "", prefix.String())
+	compareString(t, "Found 2 data race(s)\n", string(suffix))
+	mainGo := pathJoin(ppDir, "main.go")
+	main := newCallLocal("main.main", Args{}, mainGo, 79)
+	want := [][]*Goroutine{
+		{
+			{
+				State: "running",
+				CreatedBy: Stack{
+					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 223), main},
+				},
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 167),
+						newCallLocal("main.panicRaceMain.func1", Args{}, mainGo, 225),
+					},
+				},
+				RaceAddr: pointer,
+				First:    true,
+			},
+			{
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 163),
+						newCallLocal("main.panicRaceMain", Args{}, mainGo, 228),
+						main,
+					},
+				},
+				RaceWrite: true,
+				RaceAddr:  pointer,
+				ID:        1,
+			},
+		},
+		{
+			{
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal("main.panicDoRaceRead", Args{}, mainGo, 167),
+						newCallLocal("main.panicRaceMain", Args{}, mainGo, 239),
+						main,
+					},
+				},
+				RaceAddr: pointer,
+				ID:       1,
+				First:    true,
+			},
+			{
+				State: "running",
+				CreatedBy: Stack{
+					Calls: []Call{newCallLocal("main.panicRaceMain", Args{}, mainGo, 233), main},
+				},
+				Stack: Stack{
+					Calls: []Call{
+						newCallLocal("main.panicDoRaceWrite", Args{}, mainGo, 163),
+						newCallLocal("main.panicRaceMain.func2", Args{}, mainGo, 234),
+					},
+				},
+				RaceWrite: true,
+				RaceAddr:  pointer,
+			},
+		},
+	}
+	for i, got := range [][]*Goroutine{s.Goroutines, s2.Goroutines} {
+		// The race detector names the goroutine with ID 1 the main goroutine. The
+		// IDs of the others depend on the runtime and the address on the binary.
+		for _, g := range got {
+			if g.ID != 1 {
+				g.ID = 0
+			}
+			g.RaceAddr = pointer
+		}
+		compareGoroutines(t, want[i], got)
+	}
+}
+
+func testPanicRaceUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "GOTRACEBACK=all\n", b.String())
+	compareString(t, "", string(suffix))
+	mainGo := pathJoin(ppDir, "main.go")
+	main := newCallLocal("main.main", Args{}, mainGo, 79)
+	// newCall parses the name with the code under test, so it is spelled out.
+	gen := newCallLocal(`github.com/maruel/panicparse/v2/cmd/panic/internal.Gen[go.shape.struct { X int "fmt:\"%02d\"" }]`, Args{}, pathJoin(ppDir, "internal", "internal.go"), 30)
+	gen.Func = Func{
+		Complete:   `github.com/maruel/panicparse/v2/cmd/panic/internal.Gen[go.shape.struct { X int "fmt:\"%02d\"" }]`,
+		ImportPath: "github.com/maruel/panicparse/v2/cmd/panic/internal",
+		DirName:    "internal",
+		Name:       `Gen[go.shape.struct { X int "fmt:\"%02d\"" }]`,
+		IsExported: true,
+	}
+	m := newCallLocal("github.com/maruel/panicparse/v2/cmd/panic/internal.(*T).M", Args{}, pathJoin(ppDir, "internal", "internal.go"), 20)
+	wrapper := newCall(unnamedStructM.Complete, Args{}, "<autogenerated>", 1)
+	wrapper.Func = unnamedStructM
+	callM := newCallLocal("main.callM", Args{}, mainGo, 255)
+	want := []*Goroutine{
+		{
+			State: "running",
+			CreatedBy: Stack{
+				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 277), main},
+			},
+			Stack: Stack{
+				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func2", Args{}, mainGo, 279)},
+			},
+			RaceAddr: pointer,
+			ID:       1,
+			First:    true,
+		},
+		{
+			State: "running",
+			CreatedBy: Stack{
+				Calls: []Call{newCallLocal("main.panicRaceUnnamedStruct", Args{}, mainGo, 272), main},
+			},
+			Stack: Stack{
+				Calls: []Call{gen, m, wrapper, callM, newCallLocal("main.panicRaceUnnamedStruct.func1", Args{}, mainGo, 273)},
+			},
+			RaceWrite: true,
+			RaceAddr:  pointer,
+			ID:        2,
+		},
+	}
+	// The IDs depend on the runtime and the address on the binary.
+	for i, g := range s.Goroutines {
+		g.ID = i + 1
+		g.RaceAddr = pointer
+	}
+	compareGoroutines(t, want, s.Goroutines)
+}
+
+func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
 	}
@@ -8543,9 +8549,9 @@ func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 							Values: []Arg{{IsPtr: true}, {Value: 4}},
 						}}}},
 						pathJoin(ppDir, "main.go"),
-						103),
-					newCallLocal("main.init.func20", Args{}, pathJoin(ppDir, "main.go"), 1040),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
+						104),
+					newCallLocal("main.init.func21", Args{}, pathJoin(ppDir, "main.go"), 1143),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
 				},
 			},
 			ID:    1,
@@ -8555,7 +8561,40 @@ func testPanicStr(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 	compareGoroutinesAnyPtr(t, want, s.Goroutines)
 }
 
-func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
+func testPanicUnnamedStruct(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
+	// The signal line depends on the platform.
+	if !reUnnamedStructPrefix.MatchString(b.String()) {
+		t.Fatalf("output: %q", b.String())
+	}
+	mainGo := pathJoin(ppDir, "main.go")
+	// The runtime prints the wrapper since it faults.
+	wrapper := newCall(unnamedStructM.Complete, Args{Values: []Arg{{}}}, "<autogenerated>", 1)
+	wrapper.Func = unnamedStructM
+	want := []*Goroutine{
+		{
+			State: "running",
+			Stack: Stack{
+				Calls: []Call{
+					wrapper,
+					newCallLocal(
+						"main.callM",
+						Args{Values: []Arg{{IsAggregate: true, Fields: Args{Values: []Arg{{IsPtr: true}, {}}}}}},
+						mainGo,
+						255),
+					newCallLocal("main.init.func22", Args{}, mainGo, 1151),
+					newCallLocal("main.main", Args{}, mainGo, 79),
+				},
+			},
+			ID:    1,
+			First: true,
+		},
+	}
+	compareGoroutinesAnyPtr(t, want, s.Goroutines)
+}
+
+func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, suffix []byte, ppDir string) {
+	compareString(t, "", string(suffix))
 	if s.RemoteGOROOT != "" {
 		t.Fatalf("RemoteGOROOT is %q", s.RemoteGOROOT)
 	}
@@ -8583,8 +8622,8 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 						// methods on Call in this situation.
 						pathJoin(ppDir, "internal", "utf8", "utf8.go"),
 						17),
-					newCallLocal("main.init.func21", Args{}, pathJoin(ppDir, "main.go"), 1048),
-					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 78),
+					newCallLocal("main.init.func23", Args{}, pathJoin(ppDir, "main.go"), 1159),
+					newCallLocal("main.main", Args{}, pathJoin(ppDir, "main.go"), 79),
 				},
 			},
 			ID:    1,
@@ -8592,6 +8631,21 @@ func testPanicUTF8(t *testing.T, s *Snapshot, b *bytes.Buffer, ppDir string) {
 		},
 	}
 	compareGoroutinesAnyPtr(t, want, s.Goroutines)
+}
+
+// reUnnamedStructPrefix matches the text before the goroutines of the
+// unnamed_struct scenario of cmd/panic.
+var reUnnamedStructPrefix = regexp.MustCompile(`^GOTRACEBACK=all\npanic: runtime error: invalid memory address or nil pointer dereference\n\[signal [^\n]*\]\n\n$`)
+
+// unnamedStructM is the method M of the unnamed struct of cmd/panic, a wrapper
+// that the compiler generates. It is spelled out since newCall parses the name
+// with the code under test.
+var unnamedStructM = Func{
+	Complete:   `go:(*struct { github.com/maruel/panicparse/v2/cmd/panic/internal.T "fmt:\"%02d\"" }).M`,
+	ImportPath: "go:",
+	DirName:    "go:",
+	Name:       `(*struct { github.com/maruel/panicparse/v2/cmd/panic/internal.T "fmt:\"%02d\"" }).M`,
+	IsExported: true,
 }
 
 func pstCount(s []panicwebSignatureType, t panicwebSignatureType) int {

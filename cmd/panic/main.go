@@ -36,6 +36,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,29 +127,33 @@ func panicRaceDisabled(name string) {
 	_, _ = fmt.Fprintf(stdErr, help, name)
 }
 
-// rerunWith runs this executable again with the environment variable key set
-// to value, unless it already is, and exits with its exit code. The value
-// replaces the inherited one, e.g. other GODEBUG settings. The runtime and the
-// race detector read their settings at startup.
-func rerunWith(key, value string) {
-	if os.Getenv(key) != value {
-		exe, err := os.Executable()
-		if err != nil {
-			_, _ = fmt.Fprintln(stdErr, err)
-			os.Exit(1)
-		}
-		c := exec.CommandContext(context.Background(), exe, os.Args[1:]...) // #nosec G702 -- re-executes this binary without a shell.
-		c.Env = append(os.Environ(), key+"="+value)
-		c.Stderr = os.Stderr
-		if err := c.Run(); err != nil {
-			if e, ok := errors.AsType[*exec.ExitError](err); ok {
-				os.Exit(e.ExitCode())
-			}
-			_, _ = fmt.Fprintln(stdErr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+// rerunWith runs this executable again with the environment variables env,
+// each "key=value", unless they already have these values, and exits with its
+// exit code. A value replaces the inherited one, e.g. other GODEBUG settings.
+// The runtime and the race detector read their settings at startup.
+func rerunWith(env ...string) {
+	if !slices.ContainsFunc(env, func(kv string) bool {
+		k, v, _ := strings.Cut(kv, "=")
+		return os.Getenv(k) != v
+	}) {
+		return
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		_, _ = fmt.Fprintln(stdErr, err)
+		os.Exit(1)
+	}
+	c := exec.CommandContext(context.Background(), exe, os.Args[1:]...) // #nosec G702 -- re-executes this binary without a shell.
+	c.Env = append(os.Environ(), env...)
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			os.Exit(e.ExitCode())
+		}
+		_, _ = fmt.Fprintln(stdErr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
 
 // panicDoRaceWrite and panicDoRaceRead are extracted from panicRace() to make
@@ -162,22 +167,23 @@ func panicDoRaceRead(x *int) {
 	_ = *x
 }
 
-// raced is the variable of panicRace. A package variable has a fixed address
-// in a binary that is not position independent, e.g. on linux/amd64.
+// raced is the variable of the race scenarios. A package variable has a fixed
+// address in a binary that is not position independent, e.g. on linux/amd64.
 var raced int
 
-// raceWritten orders the accesses of panicRace without a synchronization that
-// the race detector sees, so the report is the same in every run.
-var raceWritten bool
+// raceFlag orders the accesses of a race scenario without a synchronization
+// that the race detector sees, so the report is the same in every run. Without
+// the norace directives, it reports the flag instead.
+type raceFlag bool
 
 //go:norace
-func setRaceWritten() {
-	raceWritten = true
+func (f *raceFlag) set() {
+	*f = true
 }
 
 //go:norace
-func waitRaceWritten() {
-	for !raceWritten {
+func (f *raceFlag) wait() {
+	for !*f {
 		runtime.Gosched()
 	}
 }
@@ -187,17 +193,90 @@ func panicRace() {
 		panicRaceDisabled("race")
 		return
 	}
-	rerunWith("GORACE", "log_path=stderr halt_on_error=1")
+	rerunWith("GORACE=log_path=stderr halt_on_error=1")
 
 	// Do two separate calls so that the 'created at' stacks are different.
+	var written raceFlag
 	go func() {
 		panicDoRaceWrite(&raced)
-		setRaceWritten()
+		written.set()
 		select {} // Stay alive: the report says that this goroutine is running.
 	}()
 	go func() {
-		waitRaceWritten()
+		written.wait()
 		panicDoRaceRead(&raced)
+	}()
+	time.Sleep(time.Minute)
+}
+
+// panicRaceMain causes two races with the main goroutine: a goroutine reads
+// raced after the main goroutine wrote it, then the main goroutine reads it
+// after another goroutine wrote it. The race detector reports both.
+func panicRaceMain() {
+	if !raceEnabled {
+		panicRaceDisabled("race_main")
+		return
+	}
+	rerunWith("GORACE=log_path=stderr atexit_sleep_ms=0")
+
+	var written, read raceFlag
+	go func() {
+		written.wait()
+		panicDoRaceRead(&raced)
+		read.set()
+	}()
+	panicDoRaceWrite(&raced)
+	written.set()
+	read.wait()
+
+	var rewritten raceFlag
+	go func() {
+		panicDoRaceWrite(&raced)
+		rewritten.set()
+		select {} // Stay alive: the report says that this goroutine is running.
+	}()
+	rewritten.wait()
+	panicDoRaceRead(&raced)
+	// The race detector prints the number of races and exits with 66 only when
+	// the exit status is 0, after sleeping for atexit_sleep_ms.
+	os.Exit(0)
+}
+
+// unnamed is an alias of an unnamed struct type. Its method M, promoted from
+// internal.T, is a wrapper that the compiler generates.
+type unnamed = struct {
+	internal.T `fmt:"%02d"`
+}
+
+// callM calls i.M through the method wrapper of the dynamic type of i.
+//
+//go:noinline
+func callM(i interface{ M() }) {
+	i.M()
+}
+
+// staleBytes backs the slice of "args_stale", at an address that does not
+// change between runs.
+var staleBytes [2]byte
+
+// panicRaceUnnamedStruct races in the method of an unnamed struct that embeds
+// internal.T, as panicRace does.
+func panicRaceUnnamedStruct() {
+	if !raceEnabled {
+		panicRaceDisabled("race_unnamed_struct")
+		return
+	}
+	rerunWith("GORACE=log_path=stderr halt_on_error=1")
+
+	var written raceFlag
+	go func() {
+		callM(&unnamed{})
+		written.set()
+		select {} // Stay alive: the report says that this goroutine is running.
+	}()
+	go func() {
+		written.wait()
+		callM(&unnamed{})
 	}()
 	time.Sleep(time.Minute)
 }
@@ -211,7 +290,7 @@ func panicChanStruct(_ chan struct{}) {
 // GODEBUG=tracebackancestors=2, so the dump shows the stacks of the creating
 // goroutines.
 func panicGoroutineAncestors() {
-	rerunWith("GODEBUG", "tracebackancestors=2")
+	rerunWith("GODEBUG=tracebackancestors=2")
 	panicGoroutineCreators()
 }
 
@@ -277,7 +356,7 @@ func panicRaceUnaligned() {
 		panicRaceDisabled("race_unaligned")
 		return
 	}
-	rerunWith("GORACE", "log_path=stderr halt_on_error=1")
+	rerunWith("GORACE=log_path=stderr halt_on_error=1")
 
 	a := [8]byte{}
 	b := (*int64)(unsafe.Pointer(&a[0]))
@@ -802,7 +881,8 @@ func recurse497() { recurse496() }
 
 // types is all the supported types of panics.
 //
-// Keep the list sorted.
+// Keep the list sorted. A type that needs the race detector is named as
+// internaltest.NeedsRace expects.
 //
 // TODO(maruel): Figure out a way to reliably trigger "(scan)" output:
 // - disable automatic GC with runtime.SetGCPercent(-1)
@@ -821,6 +901,19 @@ var types = map[string]struct {
 		"too many args in stack line, causing the call arguments to be elided",
 		func() {
 			panicArgsElided(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+		},
+	},
+
+	"args_stale": {
+		"arguments partly spilled, so that the traceback marks the other words stale",
+		func() {
+			// With one P, the rerun gives this goroutine ID 7 and a stack that no
+			// goroutine used: none exited, and goroutine 5 took the one freed stack.
+			// Its unwritten slots read zero. GOTRACEBACK=single drops the main
+			// goroutine, whose state depends on scheduling.
+			rerunWith("GOMAXPROCS=1", "GOTRACEBACK=single")
+			go internal.StaleWords("allo", 5, staleBytes[:1], 42)
+			time.Sleep(time.Minute)
 		},
 	},
 
@@ -973,12 +1066,22 @@ var types = map[string]struct {
 		panicRace,
 	},
 
+	"race_main": {
+		"cause two races with the main goroutine, reported without halting",
+		panicRaceMain,
+	},
+
 	/* TODO(maruel): This is not detected!
 	"race_unaligned": {
 		"cause a crash by race detector with unaligned access",
 		panicRaceUnaligned,
 	},
 	*/
+
+	"race_unnamed_struct": {
+		"cause a race in the method of an unnamed struct and a generic function",
+		panicRaceUnnamedStruct,
+	},
 
 	"simple": {
 		// This is not used for real, here for documentation.
@@ -1038,6 +1141,14 @@ var types = map[string]struct {
 		"panic(\"allo\")",
 		func() {
 			panicstr("allo")
+		},
+	},
+
+	"unnamed_struct": {
+		"nil pointer dereference in the method of an unnamed struct",
+		func() {
+			var p *unnamed
+			callM(p)
 		},
 	},
 

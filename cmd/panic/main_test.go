@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/maruel/panicparse/v2/internal/internaltest"
 )
 
 func TestMain(t *testing.T) {
@@ -29,13 +31,14 @@ func TestMain(t *testing.T) {
 			l.f()
 			continue
 		}
-		if name == "goroutine_1" || name == "asleep" || name == "goroutine_ancestors" {
+		if name == "goroutine_1" || name == "asleep" || name == "goroutine_ancestors" || name == "args_stale" {
 			// goroutine_1 panics in a separate goroutine, so it's tricky to catch.
 			// asleep will just hang because there are other goroutine.
-			// goroutine_ancestors runs the test binary again and exits.
+			// goroutine_ancestors and args_stale run the test binary again and
+			// exit.
 			continue
 		}
-		if name == "race" {
+		if internaltest.NeedsRace(name) {
 			if raceEnabled {
 				// It's not safe, it'll crash the program in a way that cannot be trapped.
 				continue
@@ -66,7 +69,7 @@ func TestRerunWith(t *testing.T) {
 			return
 		}
 		os.Args[0] = "missing-panicparse-executable"
-		rerunWith("GORACE", "log_path=stderr halt_on_error=1")
+		rerunWith("GORACE=log_path=stderr halt_on_error=1")
 		return
 	}
 	exe, err := os.Executable()
