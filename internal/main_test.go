@@ -220,7 +220,7 @@ func TestProcess(t *testing.T) {
 				"panic: 42\n\n" +
 				"1: running\n" +
 				"    main main.go:95  panicint(0x2a)\n" +
-				"    main main.go:924 init.func10()\n" +
+				"    main main.go:943 init.func10()\n" +
 				"    main main.go:78  main()\n\n" +
 				"Yo\n",
 		},

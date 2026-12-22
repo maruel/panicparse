@@ -113,7 +113,7 @@ func TestSnapshotHandler(t *testing.T) {
 
 func BenchmarkSnapshotHandler(b *testing.B) {
 	// TODO(maruel): We should hook runtime.Stack() to make it a deterministic
-	// output with internaltest.StaticPanicwebOutput().
+	// output with internaltest.Recording("linux_amd64", "panicweb").
 	b.ReportAllocs()
 	req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/", nil)
 	b.ResetTimer()

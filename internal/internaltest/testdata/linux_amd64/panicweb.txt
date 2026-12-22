@@ -1,0 +1,1071 @@
+goroutine 131 [running]:
+runtime/pprof.writeGoroutineStacks({0xf3a470, 0x7d50ef2c2d0})
+	/goroot/src/runtime/pprof/pprof.go:816 +0x69
+runtime/pprof.writeGoroutine({0xf3a470?, 0x7d50ef2c2d0?}, 0x7d50ee226e0?)
+	/goroot/src/runtime/pprof/pprof.go:779 +0x25
+runtime/pprof.(*Profile).WriteTo(0xf946d0?, {0xf3a470?, 0x7d50ef2c2d0?}, 0xc?)
+	/goroot/src/runtime/pprof/pprof.go:405 +0x149
+net/http/pprof.handler.ServeHTTP({0x7d50ed1c191, 0x9}, {0xf3de10, 0x7d50ef2c2d0}, 0x7d50eea8b40)
+	/goroot/src/net/http/pprof/pprof.go:272 +0x554
+net/http/pprof.Index({0xf3de10, 0x7d50ef2c2d0}, 0x7d50eea8b40?)
+	/goroot/src/net/http/pprof/pprof.go:391 +0xdc
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ef2c2d0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ef2c2d0}, 0x7d50eea8b40)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ee14100?}, {0xf3de10?, 0x7d50ef2c2d0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ee88120, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 1 [chan receive, 2 minutes]:
+main.main()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:153 +0x9a5
+
+goroutine 9 [IO wait]:
+internal/poll.runtime_pollWait(0x78b177c95a00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29800?, 0x100?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x7d50ed29800)
+	/goroot/src/internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x7d50ed29800)
+	/goroot/src/net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x7d50ec5d280)
+	/goroot/src/net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x7d50ec5d280)
+	/goroot/src/net/tcpsock.go:387 +0x30
+net/http.(*Server).Serve(0x7d50ed4dcc0, {0xf3dcc0, 0x7d50ec5d280})
+	/goroot/src/net/http/server.go:3578 +0x379
+created by main.main in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:117 +0x42e
+
+goroutine 13 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ecc21e0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ecc21e0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ecc21e0}, 0x7d50ecb0640)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec963c0?}, {0xf3de10?, 0x7d50ecc21e0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ed2a480, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 11 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50edfa140)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 10
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 12 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50edfa140)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 10
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 18 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ecc2000}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ecc2000?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ecc2000}, 0x7d50ecb0000)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec96040?}, {0xf3de10?, 0x7d50ecc2000?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ec9a090, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 19 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c95600, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e000?, 0x7d50ec96061?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e000, {0x7d50ec96061, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e000, {0x7d50ec96061?, 0x7ab000?, 0x7d50ed4dcc0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82010, {0x7d50ec96061?, 0x7d50ec92000?, 0x7d50ec33758?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec96040)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 18
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 34 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c95800, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29900?, 0x7d50edfc000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ed29900, {0x7d50edfc000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ed29900, {0x7d50edfc000?, 0x7d50eea43b0?, 0x4d?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eba02d8, {0x7d50edfc000?, 0x42d0da?, 0x35?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50edfa140, {0x7d50edfc000?, 0x3?, 0x7d50eea44c0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ec68de0, {0x7d50ef10000, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ee92000, {0x7d50ef10000?, 0x7d50eea44f8?, 0x7d50eea4500?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ee94000, {0x7d50ef10000?, 0x101d50ed9e808?, 0x78b1301de328?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea45f8?, {0x7d50ef10000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ee9a000, {0x7d50ef10000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ee9a000})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 52 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c95400, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc000?, 0x7d50ee12000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc000, {0x7d50ee12000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc000, {0x7d50ee12000?, 0x7d50ee1e3b0?, 0x4d?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ee0e000, {0x7d50ee12000?, 0x42d0da?, 0x35?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50eea8140, {0x7d50ee12000?, 0x70000000000?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ee10000, {0x7d50eecc000, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ee2c018, {0x7d50eecc000?, 0xfd1440?, 0x7d50ee1e500?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ee30000, {0x7d50eecc000?, 0x1010000000010?, 0x78b13021ee68?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50ee1e5f8?, {0x7d50eecc000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ee14040, {0x7d50eecc000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ee14040})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 20 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ef2c000}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ef2c000?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ef2c000}, 0x7d50ecb0140)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec96180?}, {0xf3de10?, 0x7d50ef2c000?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ec9a240, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 50 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50eea8140)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 35
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 51 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50eea8140)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 35
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 66 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c95200, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e080?, 0x7d50ec961a1?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e080, {0x7d50ec961a1, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e080, {0x7d50ec961a1?, 0x7d50ef04000?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82020, {0x7d50ec961a1?, 0x7d50ee9a000?, 0x0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec96180)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 20
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 54 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ee34140)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 53
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 55 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ee34140)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 53
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 21 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50f012000}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50f012000?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50f012000}, 0x7d50edfa280)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec5d340?}, {0xf3de10?, 0x7d50f012000?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ec9a2d0, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 82 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c94e00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e100?, 0x7d50ec5d361?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e100, {0x7d50ec5d361, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e100, {0x7d50ec5d361?, 0x0?, 0x0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82028, {0x7d50ec5d361?, 0x0?, 0x0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec5d340)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 21
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 67 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c95000, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ee3a000?, 0x7d50ee3c000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ee3a000, {0x7d50ee3c000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ee3a000, {0x7d50ee3c000?, 0x48f1c5?, 0xa8?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ee0e010, {0x7d50ee3c000?, 0x1?, 0x7d50ee1ec40?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ee34140, {0x7d50ee3c000?, 0x7d50ee1eca0?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ee10060, {0x7d50eecc800, 0x800, 0x10?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ef36018, {0x7d50eecc800?, 0x48ee85?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ef240a0, {0x7d50eecc800?, 0x10000000010?, 0x78b13021ee68?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50ee1edf8?, {0x7d50eecc800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ef2e040, {0x7d50eecc800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ef2e040})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 71 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c94c00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58000?, 0x7d50ef35000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58000, {0x7d50ef35000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58000, {0x7d50ef35000?, 0x7d50ef543b0?, 0x47?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c010, {0x7d50ef35000?, 0x42d0da?, 0x35?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ef4e140, {0x7d50ef35000?, 0x0?, 0x7d50ef544c0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ef5a000, {0x7d50f014800, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ef360a8, {0x7d50f014800?, 0x7d50ef544f8?, 0x7d50ef54500?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ef241e0, {0x7d50f014800?, 0x10000000064?, 0x78b1301e0948?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50ef545f8?, {0x7d50f014800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ef2e0c0, {0x7d50f014800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ef2e0c0})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 36 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50eed4000}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50eed4000?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50eed4000}, 0x7d50eea8280)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ee9a040?}, {0xf3de10?, 0x7d50eed4000?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ee881b0, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 69 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ef4e140)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 68
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 70 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ef4e140)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 68
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 37 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130223000, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc080?, 0x7d50ee9a061?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc080, {0x7d50ee9a061, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc080, {0x7d50ee9a061?, 0x7d50eec2180?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eeaa018, {0x7d50ee9a061?, 0x7d50ef2e040?, 0x7d50ee300a0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ee9a040)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 36
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 75 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ef2c0f0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ef2c0f0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ef2c0f0}, 0x7d50ef4e500)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ef2e140?}, {0xf3de10?, 0x7d50ef2c0f0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ef1c3f0, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 73 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ef4e3c0)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 72
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 74 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ef4e3c0)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 72
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 83 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ecc20f0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ecc20f0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ecc20f0}, 0x7d50ecb0280)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec96240?}, {0xf3de10?, 0x7d50ecc20f0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50f002090, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 22 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222c00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50f040000?, 0x7d50ec96261?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50f040000, {0x7d50ec96261, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50f040000, {0x7d50ec96261?, 0x7d50f034000?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50f042000, {0x7d50ec96261?, 0x7d50ef2e0c0?, 0x7d50ef4e140?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec96240)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 83
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 23 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222e00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58080?, 0x7d50ef5d000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58080, {0x7d50ef5d000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58080, {0x7d50ef5d000?, 0x7d50eea0bb0?, 0x47?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c020, {0x7d50ef5d000?, 0x42d0da?, 0x35?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ef4e3c0, {0x7d50ef5d000?, 0x0?, 0x0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ef5a060, {0x7d50ed22800, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ecc8018, {0x7d50ed22800?, 0xfd1440?, 0x7d50eea0d00?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50eca41e0, {0x7d50ed22800?, 0x10000000000?, 0x78b177f0e860?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea0df8?, {0x7d50ed22800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ec96340, {0x7d50ed22800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ec96340})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 27 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222800, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29980?, 0x7d50ec963e1?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ed29980, {0x7d50ec963e1, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ed29980, {0x7d50ec963e1?, 0x7d50ef84000?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eba02e8, {0x7d50ec963e1?, 0x7d50ec96340?, 0x0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec963c0)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 13
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 25 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ecb0500)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 24
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 26 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ecb0500)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 24
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 38 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222a00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e180?, 0x7d50ecd6000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e180, {0x7d50ecd6000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e180, {0x7d50ecd6000?, 0x7d50ee98110?, 0x73?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82038, {0x7d50ecd6000?, 0x1?, 0x1?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ecb0500, {0x7d50ecd6000?, 0x7d50eea1ca0?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ecac120, {0x7d50ef11000, 0x800, 0x9939bd?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ee920a8, {0x7d50ef11000?, 0x48ee85?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ee94230, {0x7d50ef11000?, 0x10000000010?, 0x78b1301de328?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea1df8?, {0x7d50ef11000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ee9a140, {0x7d50ef11000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ee9a140})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 42 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4a00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58180?, 0x7d50ee9a1e1?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58180, {0x7d50ee9a1e1, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58180, {0x7d50ee9a1e1?, 0x7d50ef04300?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c030, {0x7d50ee9a1e1?, 0x7d50ec964c0?, 0x7d50ee942d0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ee9a1c0)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 77
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 40 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50eea8500)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 39
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 41 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50eea8500)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 39
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 76 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222400, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58100?, 0x7d50ef2e161?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58100, {0x7d50ef2e161, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58100, {0x7d50ef2e161?, 0x7d50ef04180?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c028, {0x7d50ef2e161?, 0x7d50ee9a140?, 0x7d50eca4280?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ef2e140)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 75
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 28 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222600, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc100?, 0x7d50eed7000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc100, {0x7d50eed7000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc100, {0x7d50eed7000?, 0x7d50ee1e3b0?, 0x4d?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eeaa028, {0x7d50eed7000?, 0x42d0da?, 0x1?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50eea8500, {0x7d50eed7000?, 0x78b1301de328?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50eece060, {0x7d50ef64000, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ecc80a8, {0x7d50ef64000?, 0x48ee4d?, 0x7d50ee1e500?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50eca43c0, {0x7d50ef64000?, 0x1010000000010?, 0x78b130220e48?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50ee1e5f8?, {0x7d50ef64000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ec964c0, {0x7d50ef64000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ec964c0})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 32 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL2Handler({0xf3de10, 0x7d50ecc22d0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:56 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ecc22d0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ecc22d0}, 0x7d50ecb0a00)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec96540?}, {0xf3de10?, 0x7d50ecc22d0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ec9a7e0, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 30 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ecb08c0)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 29
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 31 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ecb08c0)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 29
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 77 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50eed40f0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50eed40f0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50eed40f0}, 0x7d50eea8640)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ee9a1c0?}, {0xf3de10?, 0x7d50eed40f0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ef1c510, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 78 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b130222200, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e200?, 0x7d50ecdb000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e200, {0x7d50ecdb000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e200, {0x7d50ecdb000?, 0x0?, 0x0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82048, {0x7d50ecdb000?, 0x7d50ec9e180?, 0x7d50ecd6000?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ecb08c0, {0x7d50ecdb000?, 0x0?, 0x0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ecac1e0, {0x7d50ed23000, 0x800, 0x78b177f195a0?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ef36138, {0x7d50ed23000?, 0x48f1d3?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ef243c0, {0x7d50ed23000?, 0x10000000064?, 0x78b177f0e860?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea15f8?, {0x7d50ed23000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ef2e240, {0x7d50ed23000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ef2e240})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 98 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50ef2c1e0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50ef2c1e0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50ef2c1e0}, 0x7d50ef4e8c0)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ef2e2c0?}, {0xf3de10?, 0x7d50ef2c1e0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ef1c750, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 80 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ef4e780)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 79
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 14 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL1Handler({0xf3de10, 0x7d50eed41e0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:45 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50eed41e0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50eed41e0}, 0x7d50edfa3c0)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec5d400?}, {0xf3de10?, 0x7d50eed41e0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ed2a510, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 81 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ef4e780)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 79
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 43 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4600, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29a00?, 0x7d50ec5d421?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ed29a00, {0x7d50ec5d421, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ed29a00, {0x7d50ec5d421?, 0x7d50ef20100?, 0xe?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eba02f0, {0x7d50ec5d421?, 0x7a15c0?, 0x7d50ef4e780?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec5d400)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 14
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 15 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4800, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58200?, 0x7d50ef68000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58200, {0x7d50ef68000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58200, {0x7d50ef68000?, 0x0?, 0x0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c048, {0x7d50ef68000?, 0x7d50ec9e180?, 0x7d50ecd6000?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ef4e780, {0x7d50ef68000?, 0x0?, 0x0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ef5a120, {0x7d50ef64800, 0x800, 0x78b177f195a0?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ebb03d8, {0x7d50ef64800?, 0x48f1d3?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50edd63c0, {0x7d50ef64800?, 0x10000000064?, 0x78b130220e48?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea15f8?, {0x7d50ef64800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ec5d4c0, {0x7d50ef64800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ec5d4c0})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 116 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4400, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29a80?, 0x7d50ef98000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ed29a80, {0x7d50ef98000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ed29a80, {0x7d50ef98000?, 0x7d50ebc5120?, 0x73?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eba0308, {0x7d50ef98000?, 0x0?, 0x1?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50edfa640, {0x7d50ef98000?, 0x7d50eea04a0?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ec68f00, {0x7d50ef65800, 0x800, 0x9939bd?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ebb0468, {0x7d50ef65800?, 0x48ee85?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50edd6500, {0x7d50ef65800?, 0x10000000010?, 0x78b130220e48?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea05f8?, {0x7d50ef65800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ec5d540, {0x7d50ef65800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ec5d540})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 114 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50edfa640)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 16
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 115 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50edfa640)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 16
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 99 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4200, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58280?, 0x7d50ef2e2e1?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58280, {0x7d50ef2e2e1, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58280, {0x7d50ef2e2e1?, 0x7d50ed85400?, 0xe?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c050, {0x7d50ef2e2e1?, 0x7a15c0?, 0x7d50edfa640?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ef2e2c0)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 98
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 120 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c37800, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e300?, 0x7d50ec96661?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e300, {0x7d50ec96661, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e300, {0x7d50ec96661?, 0x7d50ee8a170?, 0xe?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82058, {0x7d50ec96661?, 0x7a15c0?, 0x7d50eea8a00?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec96640)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 130
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 118 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50edfa8c0)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 117
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 44 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL2Handler({0xf3de10, 0x7d50eed42d0}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:56 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50eed42d0?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50eed42d0}, 0x7d50eea8780)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ee9a300?}, {0xf3de10?, 0x7d50eed42d0?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ee885a0, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 119 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50edfa8c0)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 117
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 45 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e3e00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc200?, 0x7d50ee9a321?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc200, {0x7d50ee9a321, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc200, {0x7d50ee9a321?, 0x7d50ee8a0b0?, 0xe?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eeaa030, {0x7d50ee9a321?, 0x7a15c0?, 0x7d50eea8500?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ee9a300)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 44
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 46 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e4000, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ed29b00?, 0x7d50efa4000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ed29b00, {0x7d50efa4000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ed29b00, {0x7d50efa4000?, 0x7d50eea4bb0?, 0x47?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eba0318, {0x7d50efa4000?, 0x42d0da?, 0x35?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50edfa8c0, {0x7d50efa4000?, 0x0?, 0x0?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ec68f60, {0x7d50ecc5800, 0x800, 0xfd1440?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ee92138, {0x7d50ecc5800?, 0xfd1440?, 0x7d50eea4d00?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ee94500, {0x7d50ecc5800?, 0x10000000000?, 0x78b177c32548?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea4df8?, {0x7d50ecc5800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ee9a400, {0x7d50ecc5800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ee9a400})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 146 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c37a00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ef58300?, 0x7d50ef6f000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ef58300, {0x7d50ef6f000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ef58300, {0x7d50ef6f000?, 0x7d50ee98460?, 0x73?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ef3c060, {0x7d50ef6f000?, 0x7d50ec9e180?, 0x1?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50ef4eb40, {0x7d50ef6f000?, 0x7d50eea14a0?, 0x51485e?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50ef5a1e0, {0x7d50ecef000, 0x800, 0x9939bd?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ee921c8, {0x7d50ecef000?, 0x48ee85?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ee94640, {0x7d50ecef000?, 0x10000000010?, 0x78b177c318c8?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50eea15f8?, {0x7d50ecef000?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ee9a480, {0x7d50ecef000, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ee9a480})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 48 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50eea8a00)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 47
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 49 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50eea8a00)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 47
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 33 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b177c37c00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50ec9e280?, 0x7d50ec96561?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50ec9e280, {0x7d50ec96561, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50ec9e280, {0x7d50ec96561?, 0x7d50ece2000?, 0x180?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50ec82050, {0x7d50ec96561?, 0x7d50ee9a400?, 0x7d50eeae000?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ec96540)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 32
+	/goroot/src/net/http/server.go:738 +0xba
+
+goroutine 100 [IO wait, 2 minutes]:
+internal/poll.runtime_pollWait(0x78b1301e3c00, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc280?, 0x7d50eefc000?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc280, {0x7d50eefc000, 0x1000, 0x1000})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc280, {0x7d50eefc000?, 0x0?, 0x0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eeaa040, {0x7d50eefc000?, 0x7d50ed29b00?, 0x7d50efa4000?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*persistConn).Read(0x7d50eea8a00, {0x7d50eefc000?, 0x7d50ec2c4c0?, 0x48ec4a?})
+	/goroot/src/net/http/transport.go:2305 +0x47
+bufio.(*Reader).Read(0x7d50eece180, {0x7d50ecee800, 0x800, 0x78b177f195a0?})
+	/goroot/src/bufio/bufio.go:245 +0x193
+io.(*LimitedReader).Read(0x7d50ef361c8, {0x7d50ecee800?, 0x48f1d3?, 0x0?})
+	/goroot/src/io/io.go:479 +0x43
+net/http.(*body).readLocked(0x7d50ef245a0, {0x7d50ecee800?, 0x10000000064?, 0x78b177c318c8?})
+	/goroot/src/net/http/transfer.go:864 +0x3b
+net/http.(*body).Read(0x7d50ec2c5f8?, {0x7d50ecee800?, 0x800?, 0x0?})
+	/goroot/src/net/http/transfer.go:856 +0x109
+net/http.(*bodyEOFSignal).Read(0x7d50ef2e3c0, {0x7d50ecee800, 0x800, 0x800})
+	/goroot/src/net/http/transport.go:3266 +0x13c
+io.ReadAll({0xf3a0d0, 0x7d50ef2e3c0})
+	/goroot/src/io/io.go:722 +0x10d
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync.func1()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:28 +0x45
+created by github.com/maruel/panicparse/v2/cmd/panicweb/internal.GetAsync in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:27 +0x105
+
+goroutine 104 [chan receive, 2 minutes, locked to thread]:
+main.(*writeHang).Write(0x7d50ef2a560, {0x7?, 0x7?, 0x7a141b?})
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:167 +0x3c
+github.com/mattn/go-colorable.(*NonColorable).Write(0x7d50ef2a570, {0x7d50ef20190, 0x7, 0x7})
+	/gopath/pkg/mod/github.com/mattn/go-colorable@v0.1.16/noncolorable.go:23 +0x1ad
+created by main.main in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:148 +0x8ce
+
+goroutine 102 [select, 2 minutes]:
+net/http.(*persistConn).readLoop(0x7d50ef4eb40)
+	/goroot/src/net/http/transport.go:2621 +0xbdb
+created by net/http.(*Transport).dialConn in goroutine 101
+	/goroot/src/net/http/transport.go:2128 +0x1f92
+
+goroutine 130 [chan receive, 2 minutes]:
+github.com/maruel/panicparse/v2/cmd/panicweb/internal.URL2Handler({0xf3de10, 0x7d50edb4870}, 0x0?)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/internal/internal.go:56 +0x1c5
+net/http.HandlerFunc.ServeHTTP(0xfae540?, {0xf3de10?, 0x7d50edb4870?}, 0x77877a?)
+	/goroot/src/net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x48e459?, {0xf3de10, 0x7d50edb4870}, 0x7d50ecb0b40)
+	/goroot/src/net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x7d50ec96640?}, {0xf3de10?, 0x7d50edb4870?}, 0x1?)
+	/goroot/src/net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x7d50ec9a900, {0xf3ed78, 0x7d50ec94120})
+	/goroot/src/net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 9
+	/goroot/src/net/http/server.go:3608 +0x4fd
+
+goroutine 103 [select, 2 minutes]:
+net/http.(*persistConn).writeLoop(0x7d50ef4eb40)
+	/goroot/src/net/http/transport.go:2838 +0xe6
+created by net/http.(*Transport).dialConn in goroutine 101
+	/goroot/src/net/http/transport.go:2129 +0x1fee
+
+goroutine 147 [syscall, 2 minutes]:
+syscall.Syscall(0x23, 0x7d50eea5fc0, 0x7d50eea5fb0, 0x0)
+	/goroot/src/syscall/syscall_linux.go:74 +0x25
+golang.org/x/sys/unix.Nanosleep(0x7d50ee970a0?, 0x0?)
+	/gopath/pkg/mod/golang.org/x/sys@v0.50.0/unix/zsyscall_linux.go:1344 +0x45
+main.sysHang(...)
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main_unix.go:14
+main.main.func3()
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:140 +0x46
+created by main.main in goroutine 1
+	/gopath/src/github.com/maruel/panicparse/cmd/panicweb/main.go:138 +0x733
+
+goroutine 132 [IO wait]:
+internal/poll.runtime_pollWait(0x78b177c37600, 0x72)
+	/goroot/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x7d50eebc180?, 0x7d50ee14121?, 0x0)
+	/goroot/src/internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	/goroot/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x7d50eebc180, {0x7d50ee14121, 0x1, 0x1})
+	/goroot/src/internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x7d50eebc180, {0x7d50ee14121?, 0x0?, 0x0?})
+	/goroot/src/net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x7d50eeaa000, {0x7d50ee14121?, 0x0?, 0x0?})
+	/goroot/src/net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x7d50ee14100)
+	/goroot/src/net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 131
+	/goroot/src/net/http/server.go:738 +0xba

@@ -3,23 +3,72 @@
 # Use of this source code is governed under the Apache License, Version 2.0
 # that can be found in the LICENSE file.
 
-# Record the panicweb or race detector dump that tests embed, with generic local paths.
+# Record the goroutine dumps that tests embed, per platform and flavor, with generic local paths.
 
 set -euo pipefail
 
+# Each recording is testdata/<goos>_<goarch>[_<flavor>]/<scenario>.txt. The
+# flavor names how the binary is built and run; see set_flavor. The scenario
+# panicweb serves cmd/panicweb; any other is a subcommand of cmd/panic.
+readonly recordings=(
+  linux_amd64/panicweb
+  linux_amd64_race/race
+)
+
 usage() {
-  echo "usage: $0 panicweb|race" >&2
+  echo "usage: $0 [<goos>_<goarch>[_<flavor>][/<scenario>]]..." >&2
+  echo "Re-records the recordings named, or all of them:" >&2
+  printf '  %s\n' "${recordings[@]}" >&2
   exit 2
 }
-if [[ $# -ne 1 ]]; then
-  usage
-fi
-case "$1" in
-panicweb) out=panicweb.txt ;;
-race) out=panic_race.txt ;;
-*) usage ;;
-esac
-readonly out
+
+# set_flavor sets the build flags and the exit status of cmd/panic for the
+# flavor of the host directory $1, or fails for an unknown flavor.
+set_flavor() {
+  local f="${1#"${goos}_${goarch}"}"
+  case "${f#_}" in
+  '')
+    build_flags=()
+    want_status=2
+    ;;
+  race)
+    build_flags=(-race)
+    # halt_on_error=1 makes the race detector exit with 66 after its first
+    # report.
+    want_status=66
+    ;;
+  *)
+    echo "Unknown flavor of $1." >&2
+    exit 1
+    ;;
+  esac
+}
+
+# Select the recordings that an argument names, by directory or in full.
+for a in "$@"; do
+  found=0
+  for r in "${recordings[@]}"; do
+    if [[ $a == "$r" || $a == "${r%/*}" ]]; then
+      found=1
+    fi
+  done
+  if [[ $found -eq 0 ]]; then
+    usage
+  fi
+done
+selected=()
+for r in "${recordings[@]}"; do
+  if [[ $# -eq 0 ]]; then
+    selected+=("$r")
+  fi
+  for a in "$@"; do
+    if [[ $a == "$r" || $a == "${r%/*}" ]]; then
+      selected+=("$r")
+      break
+    fi
+  done
+done
+readonly selected
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -46,88 +95,23 @@ readonly gocache
 goproxy="$("${dev_env[@]}" go env GOPROXY)"
 readonly goproxy
 readonly go="$goroot/bin/go"
-# The recordings are linux/amd64 with cgo, which -race needs.
+goos="$("${dev_env[@]}" "$go" env GOHOSTOS)"
+readonly goos
+goarch="$("${dev_env[@]}" "$go" env GOHOSTARCH)"
+readonly goarch
+# The binaries run here, so a recording is of the host platform. cgo is on,
+# since -race needs it.
 readonly go_env=(env -i "PATH=$PATH" GOENV=off GOTOOLCHAIN=local
   "GOROOT=$goroot" "GOPATH=$gopath" "GOMODCACHE=$gomodcache" "GOCACHE=$gocache"
-  "GOPROXY=$goproxy" GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1)
-host="$("${go_env[@]}" "$go" env GOHOSTOS)/$("${go_env[@]}" "$go" env GOHOSTARCH)"
-readonly host
-if [[ $host != linux/amd64 ]]; then
-  echo "The recordings are linux/amd64; this host is $host." >&2
-  exit 1
-fi
-
-tmp="$(mktemp -d)"
-readonly tmp
-pid=''
-cleanup() {
-  if [[ -n $pid ]]; then
-    kill "$pid" 2>/dev/null || true
-  fi
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
-
-record_panicweb() {
-  "${go_env[@]}" "$go" build -o "$tmp/panicweb" ./cmd/panicweb
-  env -i "$tmp/panicweb" -port 1212 &
-  pid=$!
-  sleep 1
-  # The port is fixed: fail when panicweb could not bind it, instead of
-  # recording another process.
-  kill -0 "$pid"
-  # The runtime only reports how long a goroutine waited after a garbage
-  # collection recorded when the wait started.
-  env -i "$curl" -q -fsS 'http://localhost:1212/debug/pprof/heap?gc=1' >/dev/null
-  echo "Sleeping 2 minutes..."
-  sleep 126
-  kill -0 "$pid"
-  env -i "$curl" -q -fsS 'http://localhost:1212/debug/pprof/goroutine?debug=2' >"$tmp/raw.txt"
-}
-
-record_race() {
-  "${go_env[@]}" "$go" build -race -o "$tmp/panic" ./cmd/panic
-  # halt_on_error=1 makes the race detector exit with 66 after its first report.
-  local status=0
-  env -i GOTRACEBACK=all "$tmp/panic" race >"$tmp/raw.txt" 2>&1 || status=$?
-  if [[ $status -ne 66 ]]; then
-    echo "panic race exited with $status, want 66:" >&2
-    cat -- "$tmp/raw.txt" >&2
+  "GOPROXY=$goproxy" "GOOS=$goos" "GOARCH=$goarch" GOAMD64=v1 CGO_ENABLED=1)
+for r in "${selected[@]}"; do
+  d="${r%/*}"
+  if [[ $d != "${goos}_$goarch" && $d != "${goos}_${goarch}_"* ]]; then
+    echo "$r is not a recording of this host, ${goos}_$goarch." >&2
     exit 1
   fi
-}
-
-"record_$1"
-# Replace the local prefix of each indented source path. The order is the
-# checkout, GOROOT, the module cache, then GOPATH, since each can be below the
-# next one.
-ROOT="$root" GOROOT_DIR="$goroot" GOMODCACHE_DIR="$gomodcache" GOPATH_DIRS="$gopath" awk '
-BEGIN {
-  n = 0
-  from[++n] = ENVIRON["ROOT"]; to[n] = "/gopath/src/github.com/maruel/panicparse"
-  from[++n] = ENVIRON["GOROOT_DIR"]; to[n] = "/goroot"
-  from[++n] = ENVIRON["GOMODCACHE_DIR"]; to[n] = "/gopath/pkg/mod"
-  m = split(ENVIRON["GOPATH_DIRS"], dirs, ":")
-  for (i = 1; i <= m; i++) {
-    if (dirs[i] != "") {
-      from[++n] = dirs[i]; to[n] = "/gopath"
-    }
-  }
-}
-match($0, /^[ \t]+\//) {
-  indent = substr($0, 1, RLENGTH - 1)
-  path = substr($0, RLENGTH)
-  for (i = 1; i <= n; i++) {
-    p = from[i] "/"
-    if (substr(path, 1, length(p)) == p) {
-      $0 = indent to[i] "/" substr(path, length(p) + 1)
-      break
-    }
-  }
-}
-{ print }
-' "$tmp/raw.txt" >"$tmp/out.txt"
-
+  set_flavor "$d"
+done
 # Fail instead of publishing a local path.
 local_dirs=("$root" "$goroot" "$gomodcache")
 IFS=: read -ra gopath_dirs <<<"$gopath"
@@ -141,9 +125,94 @@ for d in "${local_dirs[@]}"; do
     grep_args+=(-e "$d/")
   fi
 done
-if grep -n -F "${grep_args[@]}" -- "$tmp/out.txt" >&2; then
-  echo "The recording above still holds a local path." >&2
-  exit 1
-fi
-mv -- "$tmp/out.txt" "$script_dir/testdata/$out"
-echo "Wrote $(wc -l <"$script_dir/testdata/$out") lines to testdata/$out with $("${go_env[@]}" "$go" env GOVERSION)."
+readonly grep_args
+
+tmp="$(mktemp -d)"
+readonly tmp
+pid=''
+cleanup() {
+  if [[ -n $pid ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+
+record_panicweb() {
+  "${go_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panicweb" ./cmd/panicweb
+  env -i "$tmp/panicweb" -port 1212 &
+  pid=$!
+  sleep 1
+  # The port is fixed: fail when panicweb could not bind it, instead of
+  # recording another process.
+  kill -0 "$pid"
+  # The runtime only reports how long a goroutine waited after a garbage
+  # collection recorded when the wait started.
+  env -i "$curl" -q -fsS 'http://localhost:1212/debug/pprof/heap?gc=1' >/dev/null
+  echo "Sleeping 2 minutes..."
+  sleep 126
+  kill -0 "$pid"
+  env -i "$curl" -q -fsS 'http://localhost:1212/debug/pprof/goroutine?debug=2' >"$tmp/raw.txt"
+  kill "$pid"
+  wait "$pid" || true
+  pid=''
+}
+
+# record_panic runs the cmd/panic subcommand $1.
+record_panic() {
+  "${go_env[@]}" "$go" build "${build_flags[@]}" -o "$tmp/panic" ./cmd/panic
+  local status=0
+  env -i GOTRACEBACK=all "$tmp/panic" "$1" >"$tmp/raw.txt" 2>&1 || status=$?
+  if [[ $status -ne $want_status ]]; then
+    echo "panic $1 exited with $status, want $want_status:" >&2
+    cat -- "$tmp/raw.txt" >&2
+    exit 1
+  fi
+}
+
+for r in "${selected[@]}"; do
+  d="${r%/*}"
+  scenario="${r#*/}"
+  set_flavor "$d"
+  if [[ $scenario == panicweb ]]; then
+    record_panicweb
+  else
+    record_panic "$scenario"
+  fi
+  # Replace the local prefix of each indented source path. The order is the
+  # checkout, GOROOT, the module cache, then GOPATH, since each can be below
+  # the next one.
+  ROOT="$root" GOROOT_DIR="$goroot" GOMODCACHE_DIR="$gomodcache" GOPATH_DIRS="$gopath" awk '
+  BEGIN {
+    n = 0
+    from[++n] = ENVIRON["ROOT"]; to[n] = "/gopath/src/github.com/maruel/panicparse"
+    from[++n] = ENVIRON["GOROOT_DIR"]; to[n] = "/goroot"
+    from[++n] = ENVIRON["GOMODCACHE_DIR"]; to[n] = "/gopath/pkg/mod"
+    m = split(ENVIRON["GOPATH_DIRS"], dirs, ":")
+    for (i = 1; i <= m; i++) {
+      if (dirs[i] != "") {
+        from[++n] = dirs[i]; to[n] = "/gopath"
+      }
+    }
+  }
+  match($0, /^[ \t]+\//) {
+    indent = substr($0, 1, RLENGTH - 1)
+    path = substr($0, RLENGTH)
+    for (i = 1; i <= n; i++) {
+      p = from[i] "/"
+      if (substr(path, 1, length(p)) == p) {
+        $0 = indent to[i] "/" substr(path, length(p) + 1)
+        break
+      }
+    }
+  }
+  { print }
+  ' "$tmp/raw.txt" >"$tmp/out.txt"
+  if grep -n -F "${grep_args[@]}" -- "$tmp/out.txt" >&2; then
+    echo "The recording above still holds a local path." >&2
+    exit 1
+  fi
+  mkdir -p -- "$script_dir/testdata/$d"
+  mv -- "$tmp/out.txt" "$script_dir/testdata/$r.txt"
+  echo "Wrote $(wc -l <"$script_dir/testdata/$r.txt") lines to testdata/$r.txt with $("${go_env[@]}" "$go" env GOVERSION)."
+done

@@ -106,7 +106,7 @@ func TestAggregated(t *testing.T) {
 func BenchmarkAggregated(b *testing.B) {
 	b.Run("ToHTML", func(b *testing.B) {
 		b.ReportAllocs()
-		s, _, err := ScanSnapshot(bytes.NewReader(internaltest.StaticPanicwebOutput()), io.Discard, DefaultOpts())
+		s, _, err := ScanSnapshot(bytes.NewReader(internaltest.Recording("linux_amd64", "panicweb")), io.Discard, DefaultOpts())
 		if !errors.Is(err, io.EOF) {
 			b.Fatal(err)
 		}

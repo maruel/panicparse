@@ -9,7 +9,7 @@ package internaltest
 
 import (
 	"bytes"
-	_ "embed"
+	"embed"
 	"fmt"
 	"os"
 	"os/exec"
@@ -52,19 +52,17 @@ func PanicRaceOutput() ([]byte, error) {
 	return bytes.Clone(b), err
 }
 
-// StaticPanicwebOutput returns a recorded panicweb goroutine dump for use in
-// benchmarks.
+// Recording returns the recording of scenario in dir, the directory
+// <goos>_<goarch>[_<flavor>] that capture.sh writes, e.g.
+// Recording("linux_amd64_race", "race").
 //
-// capture.sh panicweb records it.
-func StaticPanicwebOutput() []byte {
-	return []byte(staticPanicweb)
-}
-
-// StaticPanicRaceOutput returns a recorded 'panic race' output.
-//
-// capture.sh race records it.
-func StaticPanicRaceOutput() []byte {
-	return []byte(staticPanicRace)
+// It panics when capture.sh does not record this pair.
+func Recording(dir, scenario string) []byte {
+	b, err := recordings.ReadFile("testdata/" + dir + "/" + scenario + ".txt")
+	if err != nil {
+		panic(err)
+	}
+	return b
 }
 
 // Compile compiles the package in into the executable exe from directory cwd,
@@ -89,10 +87,8 @@ func Compile(in, exe, cwd string, race bool) error {
 //
 
 var (
-	//go:embed testdata/panicweb.txt
-	staticPanicweb string
-	//go:embed testdata/panic_race.txt
-	staticPanicRace string
+	//go:embed testdata
+	recordings embed.FS
 
 	panicwebOutput = sync.OnceValue(func() []byte {
 		p := mustBuild("panicweb")

@@ -155,13 +155,30 @@ func rerunWith(key, value string) {
 // the stack trace less trivial, but in general folks will do the error with
 // this code inlined.
 func panicDoRaceWrite(x *int) {
-	for i := 0; ; i++ {
-		*x = i
-	}
+	*x = 1
 }
+
 func panicDoRaceRead(x *int) {
-	for i := 0; ; {
-		i += *x
+	_ = *x
+}
+
+// raced is the variable of panicRace. A package variable has a fixed address
+// in a binary that is not position independent, e.g. on linux/amd64.
+var raced int
+
+// raceWritten orders the accesses of panicRace without a synchronization that
+// the race detector sees, so the report is the same in every run.
+var raceWritten bool
+
+//go:norace
+func setRaceWritten() {
+	raceWritten = true
+}
+
+//go:norace
+func waitRaceWritten() {
+	for !raceWritten {
+		runtime.Gosched()
 	}
 }
 
@@ -172,13 +189,15 @@ func panicRace() {
 	}
 	rerunWith("GORACE", "log_path=stderr halt_on_error=1")
 
-	i := 0
 	// Do two separate calls so that the 'created at' stacks are different.
 	go func() {
-		panicDoRaceWrite(&i)
+		panicDoRaceWrite(&raced)
+		setRaceWritten()
+		select {} // Stay alive: the report says that this goroutine is running.
 	}()
 	go func() {
-		panicDoRaceRead(&i)
+		waitRaceWritten()
+		panicDoRaceRead(&raced)
 	}()
 	time.Sleep(time.Minute)
 }

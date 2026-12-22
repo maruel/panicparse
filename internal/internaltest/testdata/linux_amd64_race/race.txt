@@ -1,0 +1,27 @@
+GOTRACEBACK=all
+==================
+WARNING: DATA RACE
+Read at 0x0000006b1560 by goroutine 9:
+  main.panicDoRaceRead()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:162 +0x29
+  main.panicRace.func2()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:200 +0x1d
+
+Previous write at 0x0000006b1560 by goroutine 8:
+  main.panicDoRaceWrite()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:158 +0x24
+  main.panicRace.func1()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:194 +0x18
+
+Goroutine 9 (running) created at:
+  main.panicRace()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:198 +0x50
+  main.main()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:78 +0x335
+
+Goroutine 8 (running) created at:
+  main.panicRace()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:193 +0x44
+  main.main()
+      /gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:78 +0x335
+==================
