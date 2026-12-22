@@ -166,6 +166,8 @@ func Main() error {
 				<-signals
 			}
 		}()
+		// TODO: Build for plan9, where syscall.SIGQUIT is undefined:
+		// "GOOS=plan9 go build ." fails on this line.
 		signal.Notify(signals, os.Interrupt, syscall.SIGQUIT)
 
 	case 1:
@@ -290,6 +292,9 @@ func processInner(out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, 
 // overwrites the file, so it holds only the last race report or goroutine
 // dump. This needs a page that holds several snapshots; toHTML and the
 // template in stack/goroutines.tpl render one.
+//
+// TODO: Make the options of a run a type with process and processInner as
+// methods, instead of passing them as parameters.
 func process(in io.Reader, out io.Writer, p *Palette, s stack.Similarity, pf pathFormat, parse, rebase bool, html string, filter, match *regexp.Regexp) error {
 	opts := stack.DefaultOpts()
 	if !rebase {

@@ -203,6 +203,9 @@ type Arg struct {
 
 // String prints the argument as the name if present, otherwise as the value.
 func (a *Arg) String() string {
+	// TODO: Print "?" after a word that the runtime marked stale, as text(true)
+	// does. String renders the arguments of a call that is not decoded and of
+	// a bucket whose goroutines differ, which show a stale word as a live one.
 	return a.text(false)
 }
 
@@ -263,6 +266,10 @@ const (
 	pointerFloor = 512 * 1024
 	// Assume the stack was generated with the same bitness (32 vs 64) than the
 	// code processing it.
+	//
+	// TODO: Use the word size of the program that printed the dump: a dump of a
+	// 32-bit program read on a 64-bit host gets this ceiling and the 64-bit
+	// sign of int in decoded arguments.
 	pointerCeiling = uint64((^uint(0)) >> 1)
 )
 
@@ -434,6 +441,10 @@ func (a *Args) similar(r *Args, similar Similarity) bool {
 }
 
 // merge merges two similar Args, zapping out differences.
+//
+// TODO: Merge Processed too. The result has none, so a bucket whose
+// goroutines differ by one value shows raw words for every argument, e.g.
+// "runtime_pollWait(*, 0x72)".
 func (a *Args) merge(r *Args) Args {
 	out := Args{
 		Values: make([]Arg, len(a.Values)),
@@ -674,6 +685,9 @@ func (c *Call) srcURL() template.URL {
 	default:
 		// The files of a local module, including its vendor directory, which
 		// records no version, are local files.
+		//
+		// TODO: Link the source of a vendored module at the version that
+		// vendor/modules.txt of the local module records.
 	}
 	if u != "" {
 		return u
@@ -698,6 +712,10 @@ func (c *Call) updateLocations(sn *Snapshot) bool {
 	if sn.RemoteGOROOT != "" {
 		if rel, ok := strings.CutPrefix(p, sn.RemoteGOROOT+"/src/"); ok {
 			// Replace remote GOROOT with local GOROOT.
+			//
+			// TODO: Set LocalSrcPath only when the local GOROOT holds the file,
+			// as sn.trimmed does for a -trimpath path: a dump of another Go
+			// version can name a file that is absent here.
 			c.locate(rel, pathJoin(sn.LocalGOROOT, "src", rel), Stdlib)
 			return true
 		}
