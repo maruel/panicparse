@@ -2,6 +2,8 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
+// HTTP handlers and async fetches that panicweb runs in a non-main package.
+
 // Package internal implements the handlers for panicweb so they are in a
 // separate package than "main".
 package internal

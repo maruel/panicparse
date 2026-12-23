@@ -2,6 +2,8 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
+// Fixture frames for callbacks, promoted methods, generics, and stale argument words.
+
 // Package internal is for use for panic.
 package internal
 

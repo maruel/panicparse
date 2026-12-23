@@ -3,41 +3,53 @@
 # Use of this source code is governed under the Apache License, Version 2.0
 # that can be found in the LICENSE file.
 
-"""AGENTS.md index generation and first-line summary validation.
+"""AGENTS_INDEX.md generation, first-line topic validation
 
-To opt-in a directory, add these two markers to its AGENTS.md:
+To opt in a directory, create an AGENTS_INDEX.md whose first line is a heading
+that lists the directory's topics:
 
-    <!-- BEGIN FILE INDEX -->
-    <!-- END FILE INDEX -->
+    # HTTP handlers, middleware, server wiring
 
-The script updates opted-in AGENTS.md indexes in the current directory and its
-descendants. Each .agents-index-ignore adds glob exclusions relative to its own
-directory; exclusions apply to that directory and its descendants.
+The script rewrites every AGENTS_INDEX.md in the current directory and its
+descendants, keeping the heading. A parent index lists each nested
+AGENTS_INDEX.md instead of the files below it. The root AGENTS.md must link the
+root AGENTS_INDEX.md. Each .agents-index-ignore adds glob exclusions relative to
+its own directory; exclusions apply to that directory and its descendants.
 """
 
 # Canonical source: https://github.com/maruel/tagline/blob/main/update_agents_file_index.py
 import argparse
+import collections
 import fnmatch
 import os
 import re
 import subprocess
 import sys
 
-SUMMARY_SCAN_LINES = 20
+INDEX_FILE = "AGENTS_INDEX.md"
+TOPIC_SCAN_LINES = 20
+# A Go doc comment opener; the topic line must precede the doc comment.
+GO_DOC_COMMENT = re.compile(r"(Package|Command) [\w-]+\b")
+# Suggest a nested index when a large index has a subdirectory with many entries.
+SPLIT_MAX_ENTRIES = 80
+SPLIT_MIN_NESTED = 10
+SPLIT_MIN_SHARED = 5
 SCRIPT_FILE = os.path.realpath(__file__).replace(os.sep, "/")
 
-INDEX_SUMMARY_GUIDANCE = f"""\
-Add a one-line index summary (the first meaningful comment line):
+TOPIC_GUIDANCE = f"""\
+Add a one-line topic comment (the first meaningful comment line):
   - Keep it under 120 characters; favor compact keywords over sentences.
   - Do not wrap it: later lines are ignored.
-  - It must be within the first {SUMMARY_SCAN_LINES} lines.
-  - For Python inline metadata, put the summary before # /// script.
+  - It must be within the first {TOPIC_SCAN_LINES} lines.
+  - For Python inline metadata, put the topics before # /// script.
   - For Markdown front matter, put a comment before the first YAML field.
+  - For Go, put it above the package doc comment, separated by an empty line;
+    a "Package x" or "Command x" line is the doc comment, not the topics.
   - Do not group it in license notice. Add an empty line to disambiguate.
   - Omit the filename and generic labels such as "Goal"."""
 
 EXAMPLES = """\
-Index summary examples:
+Topic line examples:
   CSS:
     /* task-list panel, filters, task state */
     body { color: #fff; }
@@ -63,7 +75,7 @@ Index summary examples:
     // Package cache manages persistent API response caching.
     package cache"""
 
-HELP_EPILOG = f"{INDEX_SUMMARY_GUIDANCE}\n\n{EXAMPLES}"
+HELP_EPILOG = f"{TOPIC_GUIDANCE}\n\n{EXAMPLES}"
 
 
 def get_script_path(git_root: str) -> str:
@@ -104,9 +116,9 @@ def get_git_files() -> list[str]:
 
 
 def _py_docstring(lines: list[str], i: int) -> str:
-    """Extract the description from a Python triple-quoted docstring starting at lines[i].
+    """Extract the topics from a Python triple-quoted docstring starting at lines[i].
 
-    Returns the description string, or "" if none found.
+    Returns the topics, or "" if none found.
     """
     sline = lines[i].strip()
     quote = sline[:3]
@@ -141,13 +153,21 @@ def _c_style_block_comment(lines: list[str], i: int) -> str:
     return ""
 
 
-def get_file_description(filepath: str) -> str | None:
-    """Return the description for a file, or None if not applicable.
+def get_topics(filepath: str) -> str | None:
+    """Return the topics for a file, or None if not applicable.
 
     Returns None if the file type has no comment convention (or is explicitly
-    excluded). Returns "" if the file supports comments but has no description,
-    which is treated as an error by callers.
+    excluded). Returns "" if the file supports comments but has no topic line,
+    which is treated as an error by callers. A Go doc comment is not a topic line.
     """
+    topics = _first_comment(filepath)
+    if topics and filepath.endswith(".go") and GO_DOC_COMMENT.match(topics):
+        return ""
+    return topics
+
+
+def _first_comment(filepath: str) -> str | None:
+    """Return the first meaningful comment line, "" if none, or None if not applicable."""
     # Glob patterns mapping filenames to supported comment styles. None skips the file.
     comment_styles = {
         "*.min.*": None,
@@ -191,13 +211,13 @@ def get_file_description(filepath: str) -> str | None:
         return None  # unrecognised extension or explicitly excluded pattern
     prefix = styles[0]
     with open(filepath, encoding="utf-8") as f:
-        lines = [f.readline() for _ in range(SUMMARY_SCAN_LINES)]
+        lines = [f.readline() for _ in range(TOPIC_SCAN_LINES)]
     in_copyright = False
     for i, line in enumerate(lines):
         if not line:
             break
         sline = line.strip()
-        # Metadata comments are not summaries; the summary must precede them.
+        # Metadata comments are not topics; the topic line must precede them.
         if fname.endswith(".py") and sline == "# /// script":
             return ""
         if not sline:
@@ -207,7 +227,7 @@ def get_file_description(filepath: str) -> str | None:
             return _py_docstring(lines, i)
         if "/*" in styles and sline.startswith("/*"):
             return _c_style_block_comment(lines, i)
-        # Skip common directives/metadata that aren't descriptions.
+        # Skip common directives/metadata that aren't topics.
         if sline.startswith(f"{prefix}go:"):
             continue
         if sline.startswith(f"{prefix} +build"):
@@ -236,31 +256,14 @@ def get_file_description(filepath: str) -> str | None:
 
 
 def discover_configs(all_files: list[str]) -> dict[str, set[str]]:
-    """Auto-discover workspace roots from AGENTS.md files that contain a file index marker.
-
-    Returns a dict mapping target AGENTS.md path to its set of excluded child directories.
-    """
-    candidates = sorted(f for f in all_files if os.path.basename(f) == "AGENTS.md")
+    """Map each AGENTS_INDEX.md to the nearest descendant directories that own an AGENTS_INDEX.md."""
+    targets = sorted(f for f in all_files if os.path.basename(f) == INDEX_FILE)
     configs: dict[str, set[str]] = {}
-    for f in candidates:
-        with open(f, encoding="utf-8") as fh:
-            if "<!-- BEGIN FILE INDEX -->" in fh.read():
-                configs[f] = set()
-    # For each config, find child workspaces and add them to exclude_dirs.
-    for target, exclude in configs.items():
+    for target in targets:
         root = os.path.dirname(target)
         prefix = root + "/" if root else ""
-        for other_target in configs:
-            oroot = os.path.dirname(other_target)
-            if oroot == root:
-                continue
-            if prefix:
-                if not oroot.startswith(prefix):
-                    continue
-                child_rel = oroot[len(prefix) :]
-            else:
-                child_rel = oroot
-            exclude.add(child_rel)
+        nested = [os.path.dirname(t)[len(prefix) :] for t in targets if t != target and t.startswith(prefix)]
+        configs[target] = {d for d in nested if not any(d.startswith(o + "/") for o in nested)}
     return configs
 
 
@@ -293,92 +296,111 @@ def is_index_ignored(filepath: str, ignores: dict[str, list[str]]) -> bool:
     return False
 
 
+def read_heading(target: str) -> str:
+    """Return the topic heading of an AGENTS_INDEX.md, or "" when it has none."""
+    with open(target, encoding="utf-8") as f:
+        first = f.readline().strip()
+    return first[2:].strip() if first.startswith("# ") else ""
+
+
 def generate_index(
     target: str,
+    heading: str,
     exclude: set[str],
     all_files: list[str],
-    all_configs: dict[str, set[str]],
     ignored: dict[str, list[str]],
     script_path: str,
-) -> tuple[str, list[str]]:
-    """Generate the file index for target, returning (content, missing) where
-    missing is a list of files that support comments but have no description."""
+) -> tuple[str, list[str], list[str]]:
+    """Generate the AGENTS_INDEX.md content for target.
+
+    Returns (content, entries, missing) where entries are the indexed paths and
+    missing lists files that support comments but have no topic line.
+    """
     root_dir = os.path.dirname(target)
     files_found: list[tuple[str, str]] = []
     missing: list[str] = []
     for filepath in all_files:
-        if is_index_ignored(filepath, ignored):
+        if filepath == target or is_index_ignored(filepath, ignored):
             continue
-        # Skip own AGENTS.md.
-        if filepath == target:
-            continue
-        # Scope to root_dir.
         if root_dir:
             if not filepath.startswith(root_dir + "/"):
                 continue
             relpath = filepath[len(root_dir) + 1 :]
         else:
             relpath = filepath
-        # Check excluded subdirectories, but let sub-workspace AGENTS.md through.
-        rel_parts = relpath.replace("\\", "/").split("/")
-        if "testdata" in rel_parts:
+        if "testdata" in relpath.split("/"):
             continue
-        # A file is excluded if its path starts with any excluded prefix.
-        excluded = any(relpath.startswith(ex + "/") or relpath == ex for ex in exclude)
-        if excluded and filepath not in all_configs:
-            continue
-        desc = get_file_description(filepath)
-        if desc is None:
+        child = next((ex for ex in exclude if relpath.startswith(ex + "/")), None)
+        if child is not None:
+            # A nested scope surfaces only its own index.
+            if relpath != child + "/" + INDEX_FILE:
+                continue
+            topics = read_heading(filepath)
+        else:
+            topics = get_topics(filepath)
+        if topics is None:
             continue  # file type has no comment convention
-        if desc == "":
+        if topics == "":
             missing.append(relpath)
         else:
-            files_found.append((relpath, desc))
-    desc = f"Autogenerated from first-line comments. Run {script_path} to refresh."
-    lines = ["## File Index", "", desc, ""]
-    for path, comment in sorted(files_found):
-        lines.append(f"- `{path}`: {comment}")
-    return "\n".join(lines), missing
+            files_found.append((relpath, topics))
+    files_found.sort()
+    lines = [
+        f"# {heading}",
+        "",
+        f"Generated from first-line comments by `{script_path}`. Do not edit below the heading.",
+        "",
+    ]
+    lines.extend(f"- `{path}`: {topics}" for path, topics in files_found)
+    return "\n".join(lines) + "\n", [path for path, _ in files_found], missing
 
 
-def update_markdown(target_file: str, content: str, check: bool, script_path: str) -> bool:
-    """Update or check the file index in target_file. Returns True if a change was made (or needed)."""
-    if not os.path.exists(target_file):
-        print(f"Warning: {target_file} not found, skipping.")
-        return False
-    start = "<!-- BEGIN FILE INDEX -->"
-    end = "<!-- END FILE INDEX -->"
-    with open(target_file, encoding="utf-8") as f:
-        original = f.read()
-    new_section = f"{start}\n{content}\n{end}"
-    if start in original and end in original:
-        pattern = re.compile(f"{re.escape(start)}.*?{re.escape(end)}", re.DOTALL)
-        updated = pattern.sub(new_section, original)
-    else:
-        if original.strip():
-            updated = original.rstrip() + "\n\n" + new_section + "\n"
-        else:
-            updated = new_section + "\n"
-    if updated == original:
-        return False
+def update_index(target: str, content: str, check: bool, script_path: str) -> bool:
+    """Write or check target. Returns True if it is out of date in check mode."""
+    with open(target, encoding="utf-8") as f:
+        if f.read() == content:
+            return False
     if check:
-        print(
-            f"Error: {target_file} file index is out of date. Run {script_path} to fix.",
-            file=sys.stderr,
-        )
+        print(f"Error: {target} is out of date. Run {script_path} to fix.", file=sys.stderr)
         return True
-    with open(target_file, "w", encoding="utf-8") as f:
-        f.write(updated)
-    print(f"Updated: {target_file}")
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(content)
+    print(f"Updated: {target}")
     return False
 
 
-def report_missing_index_summaries(missing: list[str], script_path: str) -> None:
-    """Print coding-agent guidance for files missing an index summary."""
-    print("Error: the following files are missing an index summary:", file=sys.stderr)
+def warn_if_large(target: str, entries: list[str]) -> None:
+    """Suggest nested indexes for subdirectories that dominate a large index."""
+    nested = [path for path in entries if "/" in path]
+    if len(entries) <= SPLIT_MAX_ENTRIES or len(nested) < SPLIT_MIN_NESTED:
+        return
+    counts = collections.Counter(path.split("/", 1)[0] for path in nested)
+    shared = sorted((d, n) for d, n in counts.items() if n >= SPLIT_MIN_SHARED)
+    if not shared:
+        return
+    print(
+        f"Warning: {target} has {len(entries)} entries. Split it with a nested {INDEX_FILE} in:",
+        file=sys.stderr,
+    )
+    for directory, n in shared:
+        print(f"  {os.path.join(os.path.dirname(target), directory)}/ ({n} entries)", file=sys.stderr)
+
+
+def root_agents_links_index() -> bool:
+    """Report whether the root AGENTS.md links the root AGENTS_INDEX.md, so agents know to read it."""
+    try:
+        with open("AGENTS.md", encoding="utf-8") as f:
+            return f"]({INDEX_FILE})" in f.read()
+    except FileNotFoundError:
+        return False
+
+
+def report_missing_topics(missing: list[str], script_path: str) -> None:
+    """Print coding-agent guidance for files missing a topic line."""
+    print("Error: the following files are missing a topic line:", file=sys.stderr)
     for filepath in sorted(missing):
         print(f"  {filepath}", file=sys.stderr)
-    print(INDEX_SUMMARY_GUIDANCE, file=sys.stderr)
+    print(TOPIC_GUIDANCE, file=sys.stderr)
     print(
         f"Run {script_path} --help for examples.",
         file=sys.stderr,
@@ -419,21 +441,30 @@ def main() -> int:
     configs = discover_configs([f for f in all_files if not is_index_ignored(f, ignored)])
     targets = {target: exclude for target, exclude in configs.items() if scope == "." or target.startswith(scope + "/")}
     if not targets:
-        print(f"Error: no opted-in AGENTS.md indexes found in {scope}.", file=sys.stderr)
+        print(f"Error: no {INDEX_FILE} found in {scope}.", file=sys.stderr)
         return 1
     all_missing: list[str] = []
     indexes_out_of_date = False
     for target, exclude in targets.items():
-        content, missing = generate_index(target, exclude, all_files, configs, ignored, script_path)
-        if update_markdown(target, content, check=args.check, script_path=script_path):
+        heading = read_heading(target)
+        if not heading:
+            print(f"Error: {target} must start with a '# ' heading that lists its directory's topics.", file=sys.stderr)
+            ret = 1
+            continue
+        content, entries, missing = generate_index(target, heading, exclude, all_files, ignored, script_path)
+        if update_index(target, content, args.check, script_path):
             ret = 1
             indexes_out_of_date = True
-        all_missing.extend(missing)
+        warn_if_large(target, entries)
+        all_missing.extend(os.path.join(os.path.dirname(target), m) for m in missing)
+    if INDEX_FILE in targets and not root_agents_links_index():
+        print(f"Error: AGENTS.md must link [{INDEX_FILE}]({INDEX_FILE}) and say when to read it.", file=sys.stderr)
+        ret = 1
     if all_missing:
-        report_missing_index_summaries(all_missing, script_path)
+        report_missing_topics(all_missing, script_path)
         ret = 1
     elif args.check and indexes_out_of_date:
-        print(INDEX_SUMMARY_GUIDANCE, file=sys.stderr)
+        print(TOPIC_GUIDANCE, file=sys.stderr)
         print(
             f"Run {script_path} --help for examples.",
             file=sys.stderr,

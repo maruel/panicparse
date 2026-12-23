@@ -2,6 +2,8 @@
 // Use of this source code is governed under the Apache License, Version 2.0
 // that can be found in the LICENSE file.
 
+// HTTP handler serving a live goroutine snapshot as HTML or text.
+
 // Package webstack provides a [http.HandlerFunc] that serves a snapshot similar
 // to net/http/pprof.Index().
 //

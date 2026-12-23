@@ -3,10 +3,10 @@ panic: stale
 
 goroutine 7 [running]:
 github.com/maruel/panicparse/v2/cmd/panic/internal.fail()
-	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:68 +0x25
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:70 +0x25
 github.com/maruel/panicparse/v2/cmd/panic/internal.staleWords({0x3ff0000000000000, 0x0?}, {0x0?, 0xc0800000}, {{0x0?, 0x0?}, 0x0?, {0x0?, 0x0?}})
-	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:62 +0x1b
-github.com/maruel/panicparse/v2/cmd/panic/internal.StaleWords({0x4dc0f6?, 0x4}, 0x0?, {0x62568c?, 0x1, 0x0?}, {0x5e1de0, 0x4e8008?})
-	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:47 +0x65
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:64 +0x1b
+github.com/maruel/panicparse/v2/cmd/panic/internal.StaleWords({0x4dc0f6?, 0x4}, 0x0?, {0x62568c?, 0x1, 0x0?}, {0x5e1df0, 0x4e8008?})
+	/gopath/src/github.com/maruel/panicparse/cmd/panic/internal/internal.go:49 +0x65
 created by main.init.func2 in goroutine 1
 	/gopath/src/github.com/maruel/panicparse/cmd/panic/main.go:931 +0x19c

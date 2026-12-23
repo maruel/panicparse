@@ -1,0 +1,53 @@
+# File index
+
+Generated from first-line comments by `scripts/update_agents_file_index.py`. Do not edit below the heading.
+
+- `.custom-gcl.yml`: Build the golangci-lint binary with the shared project linters.
+- `.github/workflows/ci.yml`: CI checks for tests, coverage, static analysis, and generated files.
+- `.github/workflows/release-start.yml`: Publish the Go module after the reviewed commit passes push CI.
+- `.golangci.yml`: Static analysis and formatting rules for the Go code.
+- `AGENTS.md`: panicparse
+- `Makefile`: Repository development targets and pinned static analysis tools.
+- `README.md`: panicparse
+- `RELEASE_NOTES.md`: Pending panicparse release notes
+- `cmd/panic/internal/incorrect/correct.go`: Fixture package whose name differs from its directory, to detect a misparsed call stack.
+- `cmd/panic/internal/internal.go`: Fixture frames for callbacks, promoted methods, generics, and stale argument words.
+- `cmd/panic/internal/utf8/utf8.go`: Fixture package and method with non-ASCII names.
+- `cmd/panic/main.go`: panic crashes in various ways.
+- `cmd/panic/main_linux.go`: Hold goroutines in system calls on other threads and send SIGQUIT to the main goroutine's thread.
+- `cmd/panic/main_no_race.go`: Disable intentional race scenarios in builds without race instrumentation.
+- `cmd/panic/main_others.go`: Unsupported-platform fallback for the SIGQUIT scenario.
+- `cmd/panic/main_race.go`: Enable intentional race scenarios in race-instrumented builds.
+- `cmd/panic/main_test.go`: Tests panic scenarios and trusted executable restart behavior.
+- `cmd/panicweb/internal/internal.go`: HTTP handlers and async fetches that panicweb runs in a non-main package.
+- `cmd/panicweb/main.go`: panicweb implements a simulation of a web server that panics.
+- `cmd/panicweb/main_others.go`: Unsupported-platform fallback for the blocked-system-call scenario.
+- `cmd/panicweb/main_unix.go`: Create a long nanosleep system call for Unix goroutine snapshots.
+- `cmd/panicweb/main_windows.go`: Create a blocked system call for Windows goroutine snapshots.
+- `cmd/pp/main.go`: pp: analyzes stack dump of Go processes and simplifies it.
+- `codecov.yml`: https://docs.codecov.io/docs/codecovyml-reference
+- `internal/internaltest/capture.sh`: Record the goroutine dumps that tests embed, per platform and flavor, with generic local paths and run-dependent words.
+- `internal/internaltest/internaltest.go`: Compile and run panic fixtures and retrieve recorded goroutine snapshots.
+- `internal/internaltest/internaltest_test.go`: Tests the retrieval of recorded goroutine snapshots.
+- `internal/main.go`: panicparse CLI: flags, filters, deduplication, console and HTML output.
+- `internal/main_test.go`: Tests CLI options, snapshot processing, and consecutive snapshots.
+- `internal/ui.go`: Format stack buckets, goroutines, paths, and colors for terminal output.
+- `internal/ui_test.go`: Tests terminal bucket headers, stack lines, and column widths.
+- `main.go`: panicparse: analyzes stack dump of Go processes and simplifies it.
+- `pyproject.toml`: Locked Python development tools and repository script checks.
+- `scripts/AGENTS_INDEX.md`: Development scripts: repository checks, versioned Git hooks
+- `stack/README.md`: Templates
+- `stack/bucket.go`: Group goroutines by stack signatures and argument similarity.
+- `stack/bucket_test.go`: Tests and benchmarks the HTML rendering of aggregated goroutines.
+- `stack/context.go`: Read goroutine snapshots, infer source roots, and augment stack information.
+- `stack/context_test.go`: Tests snapshot scanning, grouping, source analysis, module paths, and panics.
+- `stack/example_test.go`: Examples rendering text and HTML snapshots and capturing HTTP panics.
+- `stack/html.go`: Render snapshots and aggregated goroutines as HTML with source links.
+- `stack/reader.go`: Buffered line reading for goroutine snapshot parsing.
+- `stack/source.go`: This file contains the code to process sources, to be able to deduct the
+- `stack/source_test.go`: Tests parsed source files and the scan of declared type names.
+- `stack/stack.go`: Functions, arguments, calls, stacks, ancestors, and signatures of parsed goroutines.
+- `stack/stack_test.go`: Tests functions, calls, their links, signatures, arguments, and goroutines.
+- `stack/webstack/example_test.go`: Examples exposing goroutine snapshots through an HTTP handler.
+- `stack/webstack/webstack.go`: HTTP handler serving a live goroutine snapshot as HTML or text.
+- `stack/webstack/webstack_test.go`: Tests and benchmarks HTTP snapshots, errors, methods, and memory limits.
