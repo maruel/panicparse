@@ -2,7 +2,7 @@
 # Use of this source code is governed under the Apache License, Version 2.0
 # that can be found in the LICENSE file.
 
-# Publish the Go module after the reviewed commit passes push CI.
+# Publish the Go module through the shared maruel/release workflow after push CI.
 name: Release
 run-name: Release ${{ inputs.version }} at ${{ inputs.commit }}
 
@@ -14,9 +14,13 @@ on:
         required: true
         type: string
       commit:
-        description: Full SHA of the reviewed tip of the selected branch
+        description: Full tip SHA of the selected branch from release preview
         required: true
         type: string
+      allow-cancelled:
+        description: Accept push CI whose unsuccessful jobs were all cancelled
+        type: boolean
+        default: false
       branch:
         description: Branch containing the reviewed commit (defaults to the repository default)
         type: string
@@ -25,29 +29,15 @@ concurrency:
   group: release-start-${{ inputs.version }}
   cancel-in-progress: false
 
-env:
-  VERSION: ${{ inputs.version }}
-  COMMIT: ${{ inputs.commit }}
-  RELEASE_BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+permissions:
+  contents: read
 
 jobs:
-  publish:
-    if: github.repository == 'maruel/panicparse' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
+  release:
     permissions:
       actions: read
       contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Check push CI and publish the module
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          go tool release
-          publish-module "$VERSION" --commit "$COMMIT" --branch "$RELEASE_BRANCH" --require-ci ci.yml
+    uses: maruel/release/.github/workflows/release.yml@v0.1.10
+    with:
+      repository: maruel/panicparse
+      require-ci: ci.yml
