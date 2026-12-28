@@ -52,7 +52,7 @@ func TestMain(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if runtime.GOOS == "windows" {
+			if runtime.GOOS == "windows" && (name == "stdlib_and_module" || name == "unnamed_struct") {
 				growStack(32)
 			}
 			defer func() {
