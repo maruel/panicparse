@@ -82,7 +82,7 @@ linters:
         settings: {}
       idiomcheck:
         type: module
-        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants, test logs and t.Fatal off the test goroutine.
+        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants, test logs, t.Fatal off the test goroutine and test files without a source file.
         settings: {}
       methodfilecheck:
         type: module
