@@ -1217,3 +1217,34 @@ Select the way to panic:
 		_, _ = fmt.Fprintf(stdErr, "- %-*s  %s\n", m, n, types[n].desc)
 	}
 }
+
+// init grows the main goroutine's stack on Windows before main runs.
+//
+// On Windows/amd64 hosts with Intel AMX enabled, the kernel writes an ~11.7 KiB
+// CONTEXT+XSTATE frame onto the faulting goroutine's stack on a hardware
+// exception (such as the nil-pointer dereferences in stdlib_and_module and
+// unnamed_struct). Go 1.27.5 reserves 4 KiB and starts goroutines with an 8 KiB
+// stack, so runtime.sigtrampgo aborts with "exception dispatched below
+// goroutine stack bottom". See https://github.com/golang/go/issues/81238.
+//
+// TODO(2027-06-01): Remove init, growStack, and its call in main_test.go once
+// go.mod requires a Go toolchain with the fix for
+// https://github.com/golang/go/issues/81238 (CL 828724 / backport #82978).
+func init() {
+	if runtime.GOOS == "windows" {
+		growStack(32)
+	}
+}
+
+// growStack grows the current goroutine's stack to at least 64 KiB so that
+// returning leaves enough headroom below SP for Windows exception dispatch.
+//
+//go:noinline
+func growStack(n uint8) byte {
+	var buf [1024]byte
+	buf[n] = n
+	if n > 0 {
+		return buf[n] + growStack(n-1)
+	}
+	return buf[n]
+}

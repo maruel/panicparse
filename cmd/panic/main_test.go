@@ -52,6 +52,9 @@ func TestMain(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if runtime.GOOS == "windows" {
+				growStack(32)
+			}
 			defer func() {
 				if err := recover(); err == nil {
 					t.Fatal("expected error")
